@@ -3,6 +3,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  Bell,
+  BellOff,
   Bot,
   MessageSquare,
   Mic,
@@ -127,9 +129,55 @@ export function MatchCentre() {
     { q: string; a: string; refused?: boolean; source?: string }[]
   >([]);
   const [voiceActive, setVoiceActive] = useState(false);
+  const [voiceSupported, setVoiceSupported] = useState(false);
+  const [wicketAlerts, setWicketAlerts] = useState<"off" | "on" | "blocked" | "unsupported">("off");
+  const [offlineSavedAt, setOfflineSavedAt] = useState<string | null>(null);
 
   const clientRef = useRef<KrikbuzzLiveClient | null>(null);
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  const OFFLINE_CACHE_KEY = "krikbuzz_offline_snapshot_v1";
+
+  // Detect progressive enhancement capabilities (Voice Ask + Wicket Notifications)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const hasSpeech = Boolean(
+      (window as unknown as { SpeechRecognition?: unknown }).SpeechRecognition ||
+        (window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition,
+    );
+    setVoiceSupported(hasSpeech);
+
+    if (!("Notification" in window)) {
+      setWicketAlerts("unsupported");
+    } else if (Notification.permission === "granted") {
+      setWicketAlerts("on");
+    } else if (Notification.permission === "denied") {
+      setWicketAlerts("blocked");
+    }
+  }, []);
+
+  // Persist last known live scorecard for offline PWA viewing
+  useEffect(() => {
+    if (!match || !scoreboard) return;
+    try {
+      const savedAt = new Date().toISOString();
+      localStorage.setItem(
+        OFFLINE_CACHE_KEY,
+        JSON.stringify({
+          match,
+          scoreboard,
+          openTarget,
+          balls: balls.slice(0, 30),
+          commentaries,
+          leaderboard,
+          savedAt,
+        }),
+      );
+      setOfflineSavedAt(savedAt);
+    } catch {
+      // ignore quota errors
+    }
+  }, [match, scoreboard, openTarget, balls, commentaries, leaderboard]);
 
   // Restore saved auth session (token stays in localStorage client-side only)
   useEffect(() => {
@@ -270,6 +318,33 @@ export function MatchCentre() {
       clientRef.current = client;
       client.start();
     } catch (err) {
+      // Offline PWA fallback: hydrate the last saved scorecard instead of blanking out
+      try {
+        const raw = localStorage.getItem(OFFLINE_CACHE_KEY);
+        if (raw) {
+          const cached = JSON.parse(raw) as {
+            match: MatchSummary;
+            scoreboard: ScoreboardSnapshot;
+            openTarget: { cycle: number; innings: 1 | 2; over: number } | null;
+            balls: FeedBall[];
+            commentaries: Record<number, { text: string; source: "llm" | "template" }>;
+            leaderboard: LeaderboardRow[];
+            savedAt: string;
+          };
+          setMatch(cached.match);
+          setScoreboard(cached.scoreboard);
+          setOpenTarget(cached.openTarget);
+          setBalls(cached.balls ?? []);
+          setCommentaries(cached.commentaries ?? {});
+          setLeaderboard(cached.leaderboard ?? []);
+          setOfflineSavedAt(cached.savedAt);
+          setStatus("offline");
+          setLoadError(null);
+          return;
+        }
+      } catch {
+        // fall through to normal error banner
+      }
       setLoadError(err instanceof Error ? err.message : "Failed to load match centre");
     } finally {
       setLoading(false);
@@ -292,6 +367,17 @@ export function MatchCentre() {
       .then(setMyPredictions)
       .catch(() => {});
   }, [match, authToken, leaderboard]);
+
+  const playerNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    if (!scoreboard) return map;
+    for (const inn of [scoreboard.innings1, scoreboard.innings2]) {
+      if (!inn) continue;
+      for (const b of inn.batters) map.set(b.playerId, b.name);
+      for (const bw of inn.bowlers) map.set(bw.playerId, bw.name);
+    }
+    return map;
+  }, [scoreboard]);
 
   const activeInnings = useMemo(() => {
     if (!scoreboard) return null;
@@ -352,7 +438,7 @@ export function MatchCentre() {
       setMyPredictions((prev) => [p, ...prev]);
       setPredFeedback({
         ok: true,
-        text: `Locked in ${bucket} for Innings ${p.innings}, Over ${p.over} (Cycle ${p.cycle}).`,
+        text: `Locked in ${bucket} runs for Over ${p.over} (${p.innings === 1 ? "1st Innings" : "2nd Innings"}).`,
       });
     } catch (err) {
       setPredFeedback({
@@ -418,7 +504,20 @@ export function MatchCentre() {
     }
   };
 
-  // Bonus: Voice Ask via Web Speech API (gracefully hidden/disabled if unsupported)
+  const handleToggleWicketAlerts = async () => {
+    if (typeof window === "undefined" || !("Notification" in window)) {
+      setWicketAlerts("unsupported");
+      return;
+    }
+    if (Notification.permission === "granted") {
+      setWicketAlerts((prev) => (prev === "on" ? "off" : "on"));
+      return;
+    }
+    const perm = await Notification.requestPermission();
+    setWicketAlerts(perm === "granted" ? "on" : perm === "denied" ? "blocked" : "off");
+  };
+
+  // Bonus: Voice Ask via Web Speech API (honest disabled state when browser lacks support)
   const handleVoiceAsk = () => {
     if (typeof window === "undefined") return;
     const SpeechRec =
@@ -516,6 +615,41 @@ export function MatchCentre() {
                 <span className={`h-2 w-2 rounded-full ${statusMeta[status].dot}`} />
                 {statusMeta[status].label}
               </span>
+
+              <button
+                type="button"
+                onClick={() => void handleToggleWicketAlerts()}
+                disabled={wicketAlerts === "unsupported" || wicketAlerts === "blocked"}
+                aria-label={
+                  wicketAlerts === "on"
+                    ? "Wicket alerts enabled"
+                    : wicketAlerts === "blocked"
+                      ? "Wicket alerts blocked by browser"
+                      : wicketAlerts === "unsupported"
+                        ? "Wicket alerts not supported"
+                        : "Enable wicket alerts"
+                }
+                title={
+                  wicketAlerts === "on"
+                    ? "Wicket alerts ON (click to mute)"
+                    : wicketAlerts === "blocked"
+                      ? "Notifications blocked in browser settings"
+                      : wicketAlerts === "unsupported"
+                        ? "Browser does not support notifications"
+                        : "Enable wicket push alerts"
+                }
+                className={`rounded-full border p-1.5 transition-colors disabled:opacity-40 ${
+                  wicketAlerts === "on"
+                    ? "border-amber-400/60 bg-amber-400/20 text-[#f5b942]"
+                    : "border-[#1d4436] bg-[#0b1f18] text-[#98b5a9] hover:text-white"
+                }`}
+              >
+                {wicketAlerts === "on" ? (
+                  <Bell className="h-3.5 w-3.5" />
+                ) : (
+                  <BellOff className="h-3.5 w-3.5" />
+                )}
+              </button>
 
               {authUser ? (
                 <button
@@ -684,7 +818,13 @@ export function MatchCentre() {
         {status === "offline" && (
           <div className="mb-3 flex items-center gap-2 rounded-xl border border-red-500/40 bg-red-950/40 px-3 py-2 text-xs text-red-200">
             <WifiOff className="h-4 w-4 shrink-0" />
-            You are offline. Showing last synced match data — live feed will resume automatically when back online.
+            <span>
+              You are offline — showing last saved scorecard
+              {offlineSavedAt
+                ? ` (saved ${new Date(offlineSavedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})`
+                : ""}
+              . Live updates will resume when you are back online.
+            </span>
           </div>
         )}
 
@@ -773,8 +913,8 @@ export function MatchCentre() {
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-2 text-xs">
                             <span className="font-semibold text-[#f2f7f4] truncate">
-                              {ball.bowler?.name ?? ball.bowlerId} to{" "}
-                              {ball.batter?.name ?? ball.batterId}
+                              {ball.bowler?.name ?? playerNameById.get(ball.bowlerId ?? "") ?? ball.bowlerId} to{" "}
+                              {ball.batter?.name ?? playerNameById.get(ball.batterId ?? "") ?? ball.batterId}
                             </span>
                             <span className="font-mono text-[10px] text-[#98b5a9] shrink-0">
                               #{ball.seq}
@@ -815,14 +955,17 @@ export function MatchCentre() {
                   Predict Next Over
                 </h2>
                 {openTarget && (
-                  <span className="rounded-full bg-[#143328] border border-[#1d4436] px-2.5 py-0.5 text-[11px] font-mono text-[#f2f7f4]">
-                    C{openTarget.cycle} · Inn {openTarget.innings} · Over {openTarget.over}
+                  <span className="rounded-full bg-[#143328] border border-[#1d4436] px-2.5 py-0.5 text-[11px] font-semibold text-[#f2f7f4]">
+                    Over {openTarget.over} · {openTarget.innings === 1 ? "1st Inn" : "2nd Inn"}
                   </span>
                 )}
               </div>
-              <p className="mt-1 text-[11px] text-[#98b5a9]">
-                1-based overs · Runs include extras. <strong className="text-[#f2f7f4]">10 pts</strong> exact,{" "}
-                <strong className="text-[#f2f7f4]">3 pts</strong> adjacent. Locks on the first delivery (even wide/no-ball).
+              <p className="mt-1 text-xs text-[#c7dcd2]">
+                How many runs in the next over (including extras)?
+              </p>
+              <p className="mt-0.5 text-[11px] text-[#98b5a9]">
+                <strong className="text-[#f2f7f4]">10 pts</strong> exact ·{" "}
+                <strong className="text-[#f2f7f4]">3 pts</strong> close · Locks when the over starts.
               </p>
 
               <div className="mt-3 grid grid-cols-3 gap-2">
@@ -863,10 +1006,11 @@ export function MatchCentre() {
                     {myPredictions.slice(0, 4).map((p) => (
                       <li
                         key={p.id}
-                        className="flex items-center justify-between rounded-lg bg-[#06130f]/60 px-2.5 py-1.5 font-mono text-[11px]"
+                        className="flex items-center justify-between rounded-lg bg-[#06130f]/60 px-2.5 py-1.5 text-[11px]"
                       >
                         <span>
-                          C{p.cycle} I{p.innings} O{p.over} · <strong>{p.bucket}</strong>
+                          Over {p.over} · {p.innings === 1 ? "1st Inn" : "2nd Inn"} ·{" "}
+                          <strong className="font-mono">{p.bucket}</strong>
                         </span>
                         <span
                           className={
@@ -882,8 +1026,10 @@ export function MatchCentre() {
                           }
                         >
                           {p.status === "scored"
-                            ? `+${p.pointsAwarded ?? 0} (${p.actualRuns}r)`
-                            : p.status}
+                            ? `+${p.pointsAwarded ?? 0} pts (${p.actualRuns} runs)`
+                            : p.status === "voided"
+                              ? "Not bowled"
+                              : "Waiting"}
                         </span>
                       </li>
                     ))}
@@ -987,9 +1133,14 @@ export function MatchCentre() {
                 <button
                   type="button"
                   onClick={handleVoiceAsk}
-                  aria-label="Voice Ask"
-                  title="Voice Ask"
-                  className={`rounded-xl border p-2 ${
+                  disabled={!voiceSupported}
+                  aria-label={voiceSupported ? "Voice Ask" : "Voice Ask not supported in this browser"}
+                  title={
+                    voiceSupported
+                      ? "Ask with your voice"
+                      : "Voice input not supported in this browser"
+                  }
+                  className={`rounded-xl border p-2 disabled:opacity-40 ${
                     voiceActive
                       ? "border-red-400 bg-red-500/20 text-red-300"
                       : "border-[#1d4436] bg-[#112b22] text-[#98b5a9] hover:text-white"

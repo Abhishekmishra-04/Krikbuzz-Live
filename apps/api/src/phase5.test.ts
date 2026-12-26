@@ -348,5 +348,28 @@ describe.skipIf(!hasTestDb)("Phase 5 Neon predictions & leaderboard tests", () =
 
     const lb = await app.inject({ method: "GET", url: "/api/matches/demo/leaderboard" });
     expect(lb.json().leaderboard[0]).toMatchObject({ userName: "Void Fan", points: 3, totalScored: 1 });
+
+    // Unknown match returns 404 on leaderboard API
+    const missingLb = await app.inject({ method: "GET", url: "/api/matches/no-such-match/leaderboard" });
+    expect(missingLb.statusCode).toBe(404);
+  });
+
+  it("ranks leaderboard tie-breakers deterministically (points DESC, exactHits DESC)", async () => {
+    await resetDemo(2);
+    const exactUser = await signupFan("exact-tie@example.com", "Exact Winner");
+    const adjUser = await signupFan("adj-tie@example.com", "Adjacent Player");
+
+    // Directly test ranking tie-breaker with equal points (10) where exact_hits breaks the tie
+    await pool.query(
+      `INSERT INTO leaderboard_totals (match_id, user_id, points, exact_hits, adjacent_hits, total_scored)
+       VALUES ('demo', $1, 10, 1, 0, 1), ('demo', $2, 10, 0, 2, 2)`,
+      [exactUser.user.id, adjUser.user.id],
+    );
+    const res = await app.inject({ method: "GET", url: "/api/matches/demo/leaderboard" });
+    expect(res.statusCode).toBe(200);
+    const rows = res.json().leaderboard;
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({ rank: 1, userName: "Exact Winner", points: 10, exactHits: 1 });
+    expect(rows[1]).toMatchObject({ rank: 2, userName: "Adjacent Player", points: 10, exactHits: 0 });
   });
 });

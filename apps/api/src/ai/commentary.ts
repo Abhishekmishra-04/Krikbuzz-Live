@@ -11,6 +11,8 @@ function humanizeShotNote(note: string | null): string | null {
 
 /**
  * Generates a crisp, single-line deterministic cricket commentary strictly from that ball's data.
+ * Used ONLY as fallback on failure (disabled LLM, timeout, rate limit/429, invalid JSON, or
+ * failed grounding check).
  */
 export function buildTemplateCommentary(ball: BallWsMessage): string {
   const inn = ball.innings === 1 ? ball.scoreboard.innings1 : ball.scoreboard.innings2;
@@ -62,6 +64,27 @@ export function buildTemplateCommentary(ball: BallWsMessage): string {
   return `${ball.batRuns} run${ball.batRuns === 1 ? "" : "s"} — ${batter} works ${bowler}${shot ? ` (${shot})` : ""}. ${scoreTag}`.trim();
 }
 
+function serializeBallFact(ball: BallWsMessage) {
+  const inn = ball.innings === 1 ? ball.scoreboard.innings1 : ball.scoreboard.innings2;
+  return {
+    seq: ball.seq,
+    over: ball.over,
+    ballInOver: ball.legalBallInOver,
+    batter: ball.batter.name,
+    bowler: ball.bowler.name,
+    batRuns: ball.batRuns,
+    extraType: ball.extraType,
+    extraRuns: ball.extraRuns,
+    totalRuns: ball.totalRuns,
+    isWicket: ball.isWicket,
+    wicketKind: ball.wicketKind,
+    dismissedBatter: ball.dismissedBatter?.name ?? null,
+    fielder: ball.fielderName,
+    shot: humanizeShotNote(ball.shotNote),
+    scoreAfter: inn ? `${inn.runs}/${inn.wickets} (${inn.overs})` : null,
+  };
+}
+
 export function extractBallAllowedFacts(ball: BallWsMessage): {
   allowedNumbers: (number | string)[];
   allowedNames: string[];
@@ -76,10 +99,6 @@ export function extractBallAllowedFacts(ball: BallWsMessage): {
     ball.over - 1,
     ball.legalBallInOver,
     ball.innings,
-    1,
-    2,
-    4,
-    6,
   ];
   if (inn) {
     allowedNumbers.push(inn.runs, inn.wickets, inn.overs, inn.runRate);
@@ -98,7 +117,6 @@ export function extractBallAllowedFacts(ball: BallWsMessage): {
     allowedNames.push(inn.battingTeamName, inn.battingTeamShort, inn.bowlingTeamName, inn.bowlingTeamShort);
   }
 
-  // Gather any known roster names so mentioning an uninvolved player is caught
   const rosterNames: string[] = [];
   if (inn) {
     for (const b of inn.batters) rosterNames.push(b.name);
@@ -108,122 +126,213 @@ export function extractBallAllowedFacts(ball: BallWsMessage): {
   return { allowedNumbers, allowedNames, rosterNames };
 }
 
+export interface CommentaryLineResult {
+  seq: number;
+  text: string;
+  source: "llm" | "template";
+  fallbackReason: string | null;
+}
+
+/**
+ * Generates an LLM commentary line for a single ball.
+ * Template is used ONLY on failure (disabled, timeout, rate limit, or failed grounding).
+ */
 export async function generateGroundedCommentary(
   ball: BallWsMessage,
   llm: LlmClient,
-  options?: { timeoutMs?: number; prioritizeKeyEventsOnly?: boolean },
-): Promise<{ text: string; source: "llm" | "template"; fallbackReason: string | null }> {
-  const template = buildTemplateCommentary(ball);
+  options?: { timeoutMs?: number },
+): Promise<CommentaryLineResult> {
+  const [one] = await generateBatchedGroundedCommentary([ball], llm, options);
+  return one!;
+}
+
+/**
+ * Generates ONE LLM-written commentary line for EVERY ball in the batch in a SINGLE LLM call.
+ * Each line is strictly grounded and verified against ONLY its own ball's data (no cross-ball
+ * leakage). Only balls whose LLM line fails or is missing fall back to a deterministic template.
+ */
+export async function generateBatchedGroundedCommentary(
+  balls: readonly BallWsMessage[],
+  llm: LlmClient,
+  options?: { timeoutMs?: number },
+): Promise<CommentaryLineResult[]> {
+  if (balls.length === 0) return [];
+
   if (!llm.enabled) {
-    return { text: template, source: "template", fallbackReason: "llm_disabled" };
+    return balls.map((ball) => ({
+      seq: ball.seq,
+      text: buildTemplateCommentary(ball),
+      source: "template",
+      fallbackReason: "llm_disabled",
+    }));
   }
 
-  const isKeyEvent =
-    ball.isWicket ||
-    ball.batRuns >= 4 ||
-    (ball.isLegal && ball.legalBallInOver === 6);
-
-  if (options?.prioritizeKeyEventsOnly && !isKeyEvent) {
-    return { text: template, source: "template", fallbackReason: "budget_reserved_for_key_events" };
-  }
-
-  const inn = ball.innings === 1 ? ball.scoreboard.innings1 : ball.scoreboard.innings2;
-  const ballFact = {
-    over: ball.over,
-    legalBallInOver: ball.legalBallInOver,
-    batter: ball.batter.name,
-    bowler: ball.bowler.name,
-    batRuns: ball.batRuns,
-    extraType: ball.extraType,
-    extraRuns: ball.extraRuns,
-    totalRuns: ball.totalRuns,
-    isWicket: ball.isWicket,
-    wicketKind: ball.wicketKind,
-    dismissedBatter: ball.dismissedBatter?.name ?? null,
-    fielder: ball.fielderName,
-    shot: humanizeShotNote(ball.shotNote),
-    scoreAfter: inn ? `${inn.runs}/${inn.wickets} (${inn.overs})` : null,
-  };
-
+  const factsPayload = balls.map(serializeBallFact);
   const res = await llm.generate({
-    system:
-      "You are a concise cricket commentator. Write EXACTLY ONE lively commentary sentence using ONLY the facts provided in <ball_data>. Do NOT invent any players, numbers, venues, or past match facts.",
-    user: `<ball_data>\n${JSON.stringify(ballFact)}\n</ball_data>`,
-    timeoutMs: options?.timeoutMs ?? 2_500,
-    maxTokens: 70,
+    system: [
+      "You are a crisp cricket commentator.",
+      "For EACH delivery in the JSON array inside <balls_data>, write EXACTLY ONE lively commentary sentence grounded STRICTLY in THAT delivery's own object only.",
+      "Do NOT cross-reference other balls in the batch. Do NOT invent any player, number, venue, or past match fact.",
+      'Respond ONLY with strict JSON: {"lines":[{"seq":<number>,"text":"<one sentence>"}]}',
+    ].join(" "),
+    user: `<balls_data>\n${JSON.stringify(factsPayload)}\n</balls_data>`,
+    timeoutMs: options?.timeoutMs ?? 4_500,
+    maxTokens: Math.min(800, 65 * balls.length + 40),
+    jsonMode: true,
   });
 
   if (!res.ok || !res.text) {
-    return {
-      text: template,
+    return balls.map((ball) => ({
+      seq: ball.seq,
+      text: buildTemplateCommentary(ball),
       source: "template",
       fallbackReason: res.reason ?? "llm_unavailable",
-    };
+    }));
   }
 
-  // Enforce single line
-  const singleLine = res.text.replace(/\s+/g, " ").trim();
-  const facts = extractBallAllowedFacts(ball);
-  const check = verifyGroundedText({
-    candidate: singleLine,
-    allowedNumbers: facts.allowedNumbers,
-    allowedNames: facts.allowedNames,
-    rosterNames: facts.rosterNames,
-  });
-
-  if (!check.ok) {
-    return {
-      text: template,
+  const lineBySeq = new Map<number, string>();
+  try {
+    const parsed = JSON.parse(res.text) as { lines?: unknown };
+    if (!Array.isArray(parsed.lines)) {
+      throw new Error("missing lines array");
+    }
+    for (const item of parsed.lines) {
+      if (
+        item &&
+        typeof item === "object" &&
+        typeof (item as { seq?: unknown }).seq === "number" &&
+        typeof (item as { text?: unknown }).text === "string"
+      ) {
+        lineBySeq.set(
+          (item as { seq: number }).seq,
+          (item as { text: string }).text.replace(/\s+/g, " ").trim(),
+        );
+      }
+    }
+  } catch {
+    return balls.map((ball) => ({
+      seq: ball.seq,
+      text: buildTemplateCommentary(ball),
       source: "template",
-      fallbackReason: `hallucination_rejected:${check.reason ?? "unknown"}`,
-    };
+      fallbackReason: "invalid_batch_json",
+    }));
   }
 
-  return { text: singleLine, source: "llm", fallbackReason: null };
+  // Verify EACH ball independently against ONLY its own allowed facts
+  return balls.map((ball) => {
+    const candidate = lineBySeq.get(ball.seq);
+    if (!candidate) {
+      return {
+        seq: ball.seq,
+        text: buildTemplateCommentary(ball),
+        source: "template" as const,
+        fallbackReason: "missing_seq_in_batch",
+      };
+    }
+
+    const facts = extractBallAllowedFacts(ball);
+    const check = verifyGroundedText({
+      candidate,
+      allowedNumbers: facts.allowedNumbers,
+      allowedNames: facts.allowedNames,
+      rosterNames: facts.rosterNames,
+    });
+    if (!check.ok) {
+      return {
+        seq: ball.seq,
+        text: buildTemplateCommentary(ball),
+        source: "template" as const,
+        fallbackReason: `hallucination_rejected:${check.reason ?? "unknown"}`,
+      };
+    }
+
+    return {
+      seq: ball.seq,
+      text: candidate,
+      source: "llm" as const,
+      fallbackReason: null,
+    };
+  });
 }
 
 export interface CommentaryQueueOptions {
   pool: pg.Pool;
   eventBus: EventBus;
   llm: LlmClient;
+  /** Number of balls batched per LLM request. Default: 5 (every ball goes to LLM). */
+  batchSize?: number;
+  /** Max time to wait before flushing a partial batch. Default: 6000ms. */
+  batchWaitMs?: number;
   maxPending?: number;
   timeoutMs?: number;
   onLog?: (data: Record<string, unknown>) => void;
 }
 
 /**
- * Bounded async FIFO queue for ball-by-ball commentary.
- * Never delays or blocks the live ball feed.
- * Persists every commentary line in `commentaries` and broadcasts separately as "type": "commentary".
+ * Bounded async batching FIFO queue for ball-by-ball commentary.
+ * - Never delays or blocks the live ball feed.
+ * - Every ball goes through the LLM (batched up to `batchSize` per call to save RPM/RPD).
+ * - Templates are used ONLY on failure (disabled, timeout, 429, invalid JSON, or failed grounding).
  */
 export class CommentaryQueue {
   private readonly queue: BallWsMessage[] = [];
   private processing = false;
+  private flushTimer: NodeJS.Timeout | null = null;
+  private readonly batchSize: number;
+  private readonly batchWaitMs: number;
   private readonly maxPending: number;
   private readonly timeoutMs: number;
   private closed = false;
 
   constructor(private readonly opts: CommentaryQueueOptions) {
-    this.maxPending = opts.maxPending ?? 50;
-    this.timeoutMs = opts.timeoutMs ?? 2_500;
+    this.batchSize = Math.max(1, opts.batchSize ?? 5);
+    this.batchWaitMs = Math.max(50, opts.batchWaitMs ?? 6_000);
+    this.maxPending = opts.maxPending ?? 60;
+    this.timeoutMs = opts.timeoutMs ?? 4_500;
   }
 
   get pendingCount(): number {
     return this.queue.length;
   }
 
+  private clearFlushTimer(): void {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+  }
+
   enqueue(ball: BallWsMessage): void {
     if (this.closed) return;
     if (this.queue.length >= this.maxPending) {
-      // Drop oldest pending item to template fast-path so queue stays bounded
       const dropped = this.queue.shift();
       if (dropped) {
-        void this.persistAndPublish(dropped, buildTemplateCommentary(dropped), "template", "queue_saturated");
+        void this.persistAndPublish(
+          dropped,
+          buildTemplateCommentary(dropped),
+          "template",
+          "queue_saturated",
+        );
       }
     }
     this.queue.push(ball);
-    if (!this.processing) {
-      void this.drain();
+
+    if (!this.opts.llm.enabled || this.queue.length >= this.batchSize) {
+      this.clearFlushTimer();
+      if (!this.processing) {
+        void this.drain();
+      }
+      return;
+    }
+
+    if (!this.flushTimer && !this.processing) {
+      this.flushTimer = setTimeout(() => {
+        this.flushTimer = null;
+        if (!this.processing && this.queue.length > 0) {
+          void this.drain();
+        }
+      }, this.batchWaitMs);
+      this.flushTimer.unref?.();
     }
   }
 
@@ -231,17 +340,20 @@ export class CommentaryQueue {
     this.processing = true;
     try {
       while (this.queue.length > 0 && !this.closed) {
-        const ball = this.queue.shift()!;
-        const result = await generateGroundedCommentary(ball, this.opts.llm, {
+        const batch = this.queue.splice(0, this.batchSize);
+        const results = await generateBatchedGroundedCommentary(batch, this.opts.llm, {
           timeoutMs: this.timeoutMs,
-          prioritizeKeyEventsOnly: this.opts.llm.enabled,
         });
-        await this.persistAndPublish(
-          ball,
-          result.text,
-          result.source,
-          result.fallbackReason,
-        );
+        for (let i = 0; i < batch.length; i++) {
+          const ball = batch[i]!;
+          const result = results[i]!;
+          await this.persistAndPublish(
+            ball,
+            result.text,
+            result.source,
+            result.fallbackReason,
+          );
+        }
       }
     } catch (err) {
       this.opts.onLog?.({
@@ -250,6 +362,9 @@ export class CommentaryQueue {
       });
     } finally {
       this.processing = false;
+      if (this.queue.length >= this.batchSize && !this.closed) {
+        void this.drain();
+      }
     }
   }
 
@@ -290,6 +405,10 @@ export class CommentaryQueue {
   }
 
   async flushForTest(timeoutMs = 5_000): Promise<void> {
+    this.clearFlushTimer();
+    if (!this.processing && this.queue.length > 0) {
+      void this.drain();
+    }
     const deadline = Date.now() + timeoutMs;
     while ((this.processing || this.queue.length > 0) && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 25));
@@ -298,6 +417,7 @@ export class CommentaryQueue {
 
   close(): void {
     this.closed = true;
+    this.clearFlushTimer();
     this.queue.length = 0;
   }
 }

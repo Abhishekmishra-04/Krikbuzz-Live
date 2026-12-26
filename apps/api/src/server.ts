@@ -54,7 +54,7 @@ async function main() {
     tickMs: cfg.SIMULATOR_TICK_MS,
     onBallCommitted: (ballEvent) => {
       commentaryQueue.enqueue(ballEvent);
-      void maybePublishInningsSummary({ pool, eventBus, ballEvent });
+      void maybePublishInningsSummary({ pool, eventBus, ballEvent, llm: llmClient });
     },
     onLog: (event, data) => console.log(JSON.stringify({ event, ...data })),
   });

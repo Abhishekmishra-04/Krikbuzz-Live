@@ -5,6 +5,7 @@ import { answerMatchQuestion } from "./ai/ask.js";
 import {
   CommentaryQueue,
   buildTemplateCommentary,
+  generateBatchedGroundedCommentary,
   generateGroundedCommentary,
 } from "./ai/commentary.js";
 import { verifyGroundedText } from "./ai/grounding.js";
@@ -118,18 +119,68 @@ describe.skipIf(!hasTestDb)("Phase 7 Neon commentary & Ask tests (hallucination 
       shotNote: "crisp_cover_drive",
     });
 
-    // Hallucinating LLM claims "150 runs" and "Kohli"
+    // Hallucinating LLM claims "150 runs" and "Kohli" -> rejected, template fallback
     const hallucinatingLlm: LlmClient = {
       enabled: true,
       provider: "gemini",
       async generate() {
-        return { ok: true, text: "Kohli hammers 150 runs off Vyshak Kumar!" };
+        return {
+          ok: true,
+          text: JSON.stringify({
+            lines: [{ seq: b1.ballEvent.seq, text: "Kohli hammers 150 runs off Adithya Bhat!" }],
+          }),
+        };
       },
     };
     const res1 = await generateGroundedCommentary(b1.ballEvent, hallucinatingLlm);
     expect(res1.source).toBe("template");
     expect(res1.fallbackReason).toMatch(/hallucination_rejected/);
     expect(res1.text).toBe(buildTemplateCommentary(b1.ballEvent));
+
+    // Batched commentary: ball 1 passes grounding -> LLM line; ball 2 hallucinates "6" on a dot ball -> ONLY ball 2 falls back to template!
+    const b2 = {
+      ...b1.ballEvent,
+      seq: b1.ballEvent.seq + 1,
+      batRuns: 0,
+      totalRuns: 0,
+      shotNote: "defended_solidly",
+      scoreboard: {
+        ...b1.ballEvent.scoreboard,
+        innings1: {
+          ...b1.ballEvent.scoreboard.innings1,
+          runs: 0,
+          wickets: 0,
+          overs: "0.2",
+          runRate: 0,
+        },
+      },
+    };
+    const mixedBatchLlm: LlmClient = {
+      enabled: true,
+      provider: "gemini",
+      async generate() {
+        return {
+          ok: true,
+          text: JSON.stringify({
+            lines: [
+              {
+                seq: b1.ballEvent.seq,
+                text: "Aarav Deshmukh strokes a crisp 4 off Adithya Bhat!",
+              },
+              {
+                seq: b2.seq,
+                text: "Huge 6 smashed by Aarav Deshmukh off Adithya Bhat!", // wrong! ball 2 was a dot
+              },
+            ],
+          }),
+        };
+      },
+    };
+    const batchRes = await generateBatchedGroundedCommentary([b1.ballEvent, b2], mixedBatchLlm);
+    expect(batchRes[0]!.source).toBe("llm");
+    expect(batchRes[0]!.text).toContain("4");
+    expect(batchRes[1]!.source).toBe("template");
+    expect(batchRes[1]!.fallbackReason).toMatch(/hallucination_rejected/);
 
     // Timeout LLM -> falls back cleanly to template without delaying feed
     const slowLlm: LlmClient = {
@@ -214,22 +265,22 @@ describe.skipIf(!hasTestDb)("Phase 7 Neon commentary & Ask tests (hallucination 
     expect(scoreRes.json().answer).toContain("0.3");
     expect(scoreRes.json().refused).toBe(false);
 
-    // Top scorer (Rohan Sharma, 10 off 3)
+    // Top scorer (Aarav Deshmukh, 10 off 3)
     const topRes = await app.inject({
       method: "POST",
       url: "/api/matches/demo/ask",
       payload: { question: "Who is the top scorer?" },
     });
-    expect(topRes.json().answer).toContain("Rohan Sharma");
+    expect(topRes.json().answer).toContain("Aarav Deshmukh");
     expect(topRes.json().answer).toContain("10 runs");
 
-    // Best bowler (Vyshak Kumar, 1/10)
+    // Best bowler (Adithya Bhat, 1/10)
     const bowlRes = await app.inject({
       method: "POST",
       url: "/api/matches/demo/ask",
       payload: { question: "Who is the best bowler?" },
     });
-    expect(bowlRes.json().answer).toContain("Vyshak Kumar");
+    expect(bowlRes.json().answer).toContain("Adithya Bhat");
     expect(bowlRes.json().answer).toContain("1/10");
 
     // Prompt injection -> refused
@@ -264,7 +315,7 @@ describe.skipIf(!hasTestDb)("Phase 7 Neon commentary & Ask tests (hallucination 
       enabled: true,
       provider: "gemini",
       async generate() {
-        return { ok: true, text: "Rohan Sharma is flying on 42 runs off 3 balls!" };
+        return { ok: true, text: "Aarav Deshmukh is flying on 42 runs off 3 balls!" };
       },
     };
     const verified = await answerMatchQuestion({

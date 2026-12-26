@@ -139,6 +139,21 @@ See full Mermaid ER, system context, WS replay, and lock sequence diagrams in [d
   - Reconnect replay (40 samples, over Neon Singapore RTT): **p50 = 263ms, p95 = 357ms, max = 357ms**
   - **0 gaps, 0 duplicates, 0 errors, 50/50 caught up**
 - **Phase 10 (`src/phase10.test.ts`):** `1 passed | 1 skipped (2)` — grounded innings summary (3 highlights, idempotent) + two-hub fan-out passed on Neon `test`; real `RedisEventBus` test cleanly **skipped** (`REDIS_URL` unset).
+- **Batched every-ball commentary & grounding (`src/phase7.test.ts`):** `3 passed (3)` — batches 5 balls/request by default (`COMMENTARY_BATCH_SIZE=5`), validates each ball independently (removed hardcoded `1/2/4/6` allowances), and falls back to template **only on failure**.
+- **Full monorepo run (`corepack pnpm -r test` + Playwright):**
+  - `@krikbuzz/shared`: `13 passed, 0 failed, 0 skipped`
+  - `@krikbuzz/api`: `28 passed, 0 failed, 1 skipped` (`7/7` files; `liveP50Ms=2, liveP95Ms=12, liveMaxMs=13, replayP50Ms=236, replayP95Ms=325, replayMaxMs=328, gaps=0, duplicates=0, errors=0, caughtUp=50`)
+  - `@krikbuzz/web` mobile Playwright (`390×844`): `1 passed, 0 failed, 0 skipped` (zero overflow, zero console errors, keyboard tabs, auth modal, predict lock, Ask score & forecast refusal, offline banner)
+  - **Combined: `42 passed, 0 failed, 1 skipped`**
+
+### LLM Quota Math (1 ball / 2s, 24/7 = 43,200 balls/day)
+
+| Mode | RPM | RPD | Est. Tokens/Day | Fits Groq Free (`10 RPM, 100 RPD, 200k TPD`)? | Fits Gemini Flash-Lite Free (`~15 RPM, ~500 RPD`)? |
+| --- | --- | --- | --- | --- | --- |
+| Unbatched (1 ball/call) | 30 | 43,200 | ~9.5M | **No** (432× over RPD) | **No** (86× over RPD) |
+| Batched (5 balls/call, ~10s) | 6 | 8,640 | ~3.0M | **No** (86× over RPD) | **No** (17× over RPD) |
+| Batched (10 balls/call, ~20s) | 3 | 4,320 | ~2.3M | **No** (43× over RPD) | **No** (8.6× over RPD) |
+| Paid Tier 1 Gemini Flash-Lite (batch=10) | 3 | 4,320 | ~1.8M in + ~0.5M out | — | **Yes** (low cost per day; verify live pricing in AI Studio) |
 
 ### Untested / Pending External Sign-In
 - **Live cloud deployment & live-link load test:** `Dockerfile.api`, `Dockerfile.web`, `fly.toml` (Singapore `sin`, always-on), and `scripts/loadtest.ts` are ready. Run `fly deploy`, then `corepack pnpm exec tsx scripts/loadtest.ts --url wss://<your-host> --clients 50 --disconnect 20` after signing in.

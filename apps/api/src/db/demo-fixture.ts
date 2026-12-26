@@ -1,11 +1,14 @@
 import { DEFAULT_MAX_WICKETS, DEFAULT_OVERS_PER_INNINGS, type MatchConfig } from "@krikbuzz/shared";
 import type pg from "pg";
 
+/**
+ * Fully fictional T20 team rosters for the looping `demo` match.
+ */
 export function buildDemoMatchConfig(oversPerInnings = DEFAULT_OVERS_PER_INNINGS): MatchConfig {
   return {
     matchId: "demo",
     title: "Mumbai Mavericks vs Bengaluru Blazers",
-    venue: "Wankhede Floodlight Arena",
+    venue: "Harbourline Floodlight Ground",
     oversPerInnings,
     maxWickets: DEFAULT_MAX_WICKETS,
     teamA: {
@@ -13,17 +16,17 @@ export function buildDemoMatchConfig(oversPerInnings = DEFAULT_OVERS_PER_INNINGS
       name: "Mumbai Mavericks",
       shortName: "MUM",
       players: [
-        { id: "mum-1", name: "Rohan Sharma", shortName: "R Sharma", role: "batter" },
-        { id: "mum-2", name: "Ishan Kulkarni", shortName: "I Kulkarni", role: "keeper" },
-        { id: "mum-3", name: "Surya Nair", shortName: "S Nair", role: "batter" },
-        { id: "mum-4", name: "Tilak Verma", shortName: "T Verma", role: "batter" },
-        { id: "mum-5", name: "Hardik Desai", shortName: "H Desai", role: "all_rounder" },
-        { id: "mum-6", name: "Nehal Joshi", shortName: "N Joshi", role: "all_rounder" },
-        { id: "mum-7", name: "Tim Patel", shortName: "T Patel", role: "all_rounder" },
-        { id: "mum-8", name: "Piyush Iyer", shortName: "P Iyer", role: "bowler" },
-        { id: "mum-9", name: "Jasprit Rao", shortName: "J Rao", role: "bowler" },
-        { id: "mum-10", name: "Akash Madhwal", shortName: "A Madhwal", role: "bowler" },
-        { id: "mum-11", name: "Trent Menon", shortName: "T Menon", role: "bowler" },
+        { id: "mum-1", name: "Aarav Deshmukh", shortName: "A Deshmukh", role: "batter" },
+        { id: "mum-2", name: "Kabir Joshi", shortName: "K Joshi", role: "keeper" },
+        { id: "mum-3", name: "Raghav Kulkarni", shortName: "R Kulkarni", role: "batter" },
+        { id: "mum-4", name: "Devansh Sawant", shortName: "D Sawant", role: "batter" },
+        { id: "mum-5", name: "Nikhil Rane", shortName: "N Rane", role: "all_rounder" },
+        { id: "mum-6", name: "Samar Bhosale", shortName: "S Bhosale", role: "all_rounder" },
+        { id: "mum-7", name: "Pranav Gokhale", shortName: "P Gokhale", role: "all_rounder" },
+        { id: "mum-8", name: "Tejas Naik", shortName: "T Naik", role: "bowler" },
+        { id: "mum-9", name: "Varun Shinde", shortName: "V Shinde", role: "bowler" },
+        { id: "mum-10", name: "Kunal More", shortName: "K More", role: "bowler" },
+        { id: "mum-11", name: "Omkar Pawar", shortName: "O Pawar", role: "bowler" },
       ],
     },
     teamB: {
@@ -31,17 +34,17 @@ export function buildDemoMatchConfig(oversPerInnings = DEFAULT_OVERS_PER_INNINGS
       name: "Bengaluru Blazers",
       shortName: "BLR",
       players: [
-        { id: "blr-1", name: "Virat Kapoor", shortName: "V Kapoor", role: "batter" },
-        { id: "blr-2", name: "Faf Sen", shortName: "F Sen", role: "batter" },
-        { id: "blr-3", name: "Rajat Bhat", shortName: "R Bhat", role: "batter" },
-        { id: "blr-4", name: "Glenn Gowda", shortName: "G Gowda", role: "all_rounder" },
-        { id: "blr-5", name: "Dinesh Hegde", shortName: "D Hegde", role: "keeper" },
-        { id: "blr-6", name: "Mahipal Reddy", shortName: "M Reddy", role: "all_rounder" },
-        { id: "blr-7", name: "Shahbaz Khan", shortName: "S Khan", role: "all_rounder" },
-        { id: "blr-8", name: "Harshal Shetty", shortName: "H Shetty", role: "bowler" },
-        { id: "blr-9", name: "Mohammed Siraj", shortName: "M Siraj", role: "bowler" },
-        { id: "blr-10", name: "Yash Dayal", shortName: "Y Dayal", role: "bowler" },
-        { id: "blr-11", name: "Vyshak Kumar", shortName: "V Kumar", role: "bowler" },
+        { id: "blr-1", name: "Vikram Shetty", shortName: "V Shetty", role: "batter" },
+        { id: "blr-2", name: "Tanmay Hegde", shortName: "T Hegde", role: "batter" },
+        { id: "blr-3", name: "Sidharth Alva", shortName: "S Alva", role: "batter" },
+        { id: "blr-4", name: "Aniket Murthy", shortName: "A Murthy", role: "all_rounder" },
+        { id: "blr-5", name: "Prateek Kamath", shortName: "P Kamath", role: "keeper" },
+        { id: "blr-6", name: "Harshith Gowda", shortName: "H Gowda", role: "all_rounder" },
+        { id: "blr-7", name: "Kiran Nayak", shortName: "K Nayak", role: "all_rounder" },
+        { id: "blr-8", name: "Darshan Pai", shortName: "D Pai", role: "bowler" },
+        { id: "blr-9", name: "Suhas Acharya", shortName: "S Acharya", role: "bowler" },
+        { id: "blr-10", name: "Chetan Shenoy", shortName: "C Shenoy", role: "bowler" },
+        { id: "blr-11", name: "Adithya Bhat", shortName: "A Bhat", role: "bowler" },
       ],
     },
   };
@@ -55,7 +58,11 @@ export async function seedDemoMatch(
   await pool.query(
     `INSERT INTO matches (id, title, team_a, team_b, status, overs_per_innings, config_json)
      VALUES ($1, $2, $3, $4, 'scheduled', $5, $6::jsonb)
-     ON CONFLICT (id) DO NOTHING`,
+     ON CONFLICT (id) DO UPDATE
+       SET title = EXCLUDED.title,
+           team_a = EXCLUDED.team_a,
+           team_b = EXCLUDED.team_b,
+           config_json = EXCLUDED.config_json`,
     [
       cfg.matchId,
       cfg.title,

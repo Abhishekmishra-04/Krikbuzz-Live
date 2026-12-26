@@ -6,13 +6,15 @@ import type {
 } from "@krikbuzz/shared";
 import type pg from "pg";
 import { type EventBus, matchEventsChannel } from "../bus/types.js";
+import { verifyGroundedText } from "./grounding.js";
+import type { LlmClient } from "./llm-client.js";
 
 export interface BuiltInningsSummary {
   cycle: number;
   innings: InningsNumber;
   summary: string;
   highlights: [string, string, string];
-  source: "template";
+  source: "llm" | "template";
 }
 
 /**
@@ -22,7 +24,7 @@ export interface BuiltInningsSummary {
 export function buildInningsSummary(
   scoreboard: ScoreboardSnapshot,
   innings: InningsNumber,
-): BuiltInningsSummary | null {
+): BuiltInningsSummary & { allowedNumbers: (number | string)[]; allowedNames: string[] } | null {
   const inn = innings === 1 ? scoreboard.innings1 : scoreboard.innings2;
   if (!inn || !inn.isComplete) return null;
 
@@ -58,11 +60,111 @@ export function buildInningsSummary(
     ? `Key stand: ${topPartnership.runs} (${topPartnership.balls}b) between ${topPartnership.batter1Name} & ${topPartnership.batter2Name}`
     : `Extras breakdown: ${inn.extras.total} total (${inn.extras.wides} wd, ${inn.extras.noBalls} nb)`;
 
+  const allowedNumbers: (number | string)[] = [
+    inn.runs,
+    inn.wickets,
+    inn.overs,
+    inn.runRate,
+    inn.runs + 1,
+    inn.extras.total,
+    inn.extras.wides,
+    inn.extras.noBalls,
+    inn.extras.byes,
+    inn.extras.legByes,
+    4,
+    6,
+  ];
+  const allowedNames: string[] = [
+    inn.battingTeamName,
+    inn.battingTeamShort,
+    inn.bowlingTeamName,
+    inn.bowlingTeamShort,
+  ];
+  if (topBatter) {
+    allowedNumbers.push(topBatter.runs, topBatter.ballsFaced, topBatter.fours, topBatter.sixes);
+    allowedNames.push(topBatter.name);
+  }
+  if (bestBowler) {
+    allowedNumbers.push(bestBowler.wickets, bestBowler.runsConceded, bestBowler.overs, bestBowler.economy);
+    allowedNames.push(bestBowler.name);
+  }
+  if (topPartnership) {
+    allowedNumbers.push(topPartnership.runs, topPartnership.balls);
+    allowedNames.push(topPartnership.batter1Name, topPartnership.batter2Name);
+  }
+
   return {
     cycle: scoreboard.cycle,
     innings,
     summary,
     highlights: [h1, h2, h3],
+    source: "template",
+    allowedNumbers,
+    allowedNames,
+  };
+}
+
+/**
+ * Generates an innings summary optionally polished by the configured LLM,
+ * strictly verified against the grounded snapshot numbers and player names.
+ */
+export async function generateInningsSummary(
+  scoreboard: ScoreboardSnapshot,
+  innings: InningsNumber,
+  llm?: LlmClient,
+): Promise<BuiltInningsSummary | null> {
+  const base = buildInningsSummary(scoreboard, innings);
+  if (!base) return null;
+
+  if (llm?.enabled) {
+    const res = await llm.generate({
+      system:
+        'Rewrite this verified cricket innings summary and its 3 highlights in crisp broadcast style without changing, adding, or omitting any numbers or player names. Respond ONLY with strict JSON: {"summary":"...","highlights":["...","...","..."]}',
+      user: JSON.stringify({ summary: base.summary, highlights: base.highlights }),
+      timeoutMs: 3_000,
+      maxTokens: 200,
+      jsonMode: true,
+    });
+    if (res.ok && res.text) {
+      try {
+        const parsed = JSON.parse(res.text) as { summary?: unknown; highlights?: unknown };
+        if (
+          typeof parsed.summary === "string" &&
+          Array.isArray(parsed.highlights) &&
+          parsed.highlights.length === 3 &&
+          parsed.highlights.every((h) => typeof h === "string")
+        ) {
+          const allText = `${parsed.summary} ${parsed.highlights.join(" ")}`;
+          const check = verifyGroundedText({
+            candidate: allText,
+            allowedNumbers: base.allowedNumbers,
+            allowedNames: base.allowedNames,
+          });
+          if (check.ok) {
+            return {
+              cycle: base.cycle,
+              innings: base.innings,
+              summary: parsed.summary.trim(),
+              highlights: [
+                parsed.highlights[0] as string,
+                parsed.highlights[1] as string,
+                parsed.highlights[2] as string,
+              ],
+              source: "llm",
+            };
+          }
+        }
+      } catch {
+        // fall through to template
+      }
+    }
+  }
+
+  return {
+    cycle: base.cycle,
+    innings: base.innings,
+    summary: base.summary,
+    highlights: base.highlights,
     source: "template",
   };
 }
@@ -74,6 +176,7 @@ export async function maybePublishInningsSummary(params: {
   pool: pg.Pool;
   eventBus: EventBus;
   ballEvent: BallWsMessage;
+  llm?: LlmClient;
 }): Promise<InningsSummaryWsMessage | null> {
   const { ballEvent } = params;
   const inn =
@@ -82,7 +185,7 @@ export async function maybePublishInningsSummary(params: {
       : ballEvent.scoreboard.innings2;
   if (!inn || !inn.isComplete) return null;
 
-  const built = buildInningsSummary(ballEvent.scoreboard, ballEvent.innings);
+  const built = await generateInningsSummary(ballEvent.scoreboard, ballEvent.innings, params.llm);
   if (!built) return null;
 
   const inserted = await params.pool.query<{ created_at: Date }>(
@@ -100,7 +203,6 @@ export async function maybePublishInningsSummary(params: {
     ],
   );
 
-  // Only broadcast the first time this (cycle, innings) summary is inserted
   if ((inserted.rowCount ?? 0) === 0) {
     return null;
   }
