@@ -14,8 +14,8 @@ Last updated: `2026-12-27`
 | 6 | Chat, rate limit & AI moderation | **Done** | committed | **4/4 passed** (5/10s sliding-window `429`, EN/Devanagari HI/Hinglish/obfuscated `422`, Scunthorpe-safe, LLM timeout fallback + structured log, WS live broadcast). |
 | 7 | AI commentary & Ask | **Done** | committed | **3/3 passed** (grounding verifier rejects wrong numbers/players/names, async non-blocking commentary queue with timeout fallback, Ask whitelisted intents + refusal of injection/forecasts/history + rephrase hallucination guard). |
 | 8 | Mobile-first Web UI & accessibility | **Done** (build/typecheck verified; Playwright E2E untested) | committed | Next.js 16.5.3 + Tailwind 4.3.5 floodlit cricket UI; sticky scoreboard, Feed/Predict/Board/Chat/Ask, backoff+jitter+seq-gap WS client, `aria-live="polite"`, keyboard tabs, loading/empty/error/offline/reconnecting states, 4/6/W moments, Voice Ask & wicket notifications hooks. |
-| 9 | Deploy & 50-client live WS load test | In progress | — | — |
-| 10 | Redis two-instance, innings summary, PWA, final README | Waiting | — | — |
+| 9 | Deploy & 50-client live WS load test | **Local hub passed** (cloud live-link needs sign-in) | committed | `Dockerfile.api`, `Dockerfile.web`, `fly.toml`, `docker-compose.yml`, `scripts/loadtest.ts`. Local 50-client + 20-reconnect test on Neon `test`: **live p50=4ms / p95=21ms / max=22ms**, **replay p50=263ms / p95=357ms / max=357ms**, 0 gaps/dupes/errors, 50/50 caught up. |
+| 10 | Redis two-instance, innings summary, PWA, final README | In progress | — | — |
 
 ## Immediate Blocker (Phase 3 Gate)
 

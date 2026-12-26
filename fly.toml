@@ -1,0 +1,36 @@
+# Fly.io config for Krikbuzz Live API + WebSocket Hub
+# Pinned to Singapore (sin) to stay co-located with Neon aws-ap-southeast-1.
+# Keeps at least 1 machine running continuously so WebSockets stay open and simulator never sleeps.
+
+app = "krikbuzz-live-api"
+primary_region = "sin"
+
+[build]
+  dockerfile = "Dockerfile.api"
+
+[env]
+  NODE_ENV = "production"
+  HOST = "0.0.0.0"
+  PORT = "4000"
+  DEMO_OVERS_PER_INNINGS = "6"
+  SIMULATOR_ENABLED = "true"
+  SIMULATOR_TICK_MS = "2000"
+  EVENT_BUS_DRIVER = "memory"
+
+[http_service]
+  internal_port = 4000
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    grace_period = "15s"
+    interval = "30s"
+    method = "GET"
+    timeout = "5s"
+    path = "/api/health"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
