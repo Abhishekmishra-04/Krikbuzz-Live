@@ -5,12 +5,41 @@ import type {
   UserPublic,
 } from "@krikbuzz/shared";
 
-export const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") ?? "http://localhost:4000";
+const EXPLICIT_API_URL = process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "");
+const EXPLICIT_WS_URL = process.env.NEXT_PUBLIC_WS_URL?.replace(/\/$/, "");
 
-export const WS_BASE_URL =
-  process.env.NEXT_PUBLIC_WS_URL?.replace(/\/$/, "") ??
-  API_BASE_URL.replace(/^http/, "ws");
+/**
+ * Resolves the API base URL cleanly at runtime so both http://localhost:3000
+ * and http://127.0.0.1:3000 talk to the matching local API origin seamlessly.
+ */
+export function getApiBaseUrl(): string {
+  if (typeof window !== "undefined") {
+    const host = window.location.hostname;
+    if (host === "localhost" || host === "127.0.0.1") {
+      if (!EXPLICIT_API_URL || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(EXPLICIT_API_URL)) {
+        const port = EXPLICIT_API_URL ? new URL(EXPLICIT_API_URL).port || "4000" : "4000";
+        return `${window.location.protocol}//${host}:${port}`;
+      }
+    }
+  }
+  return EXPLICIT_API_URL ?? "http://localhost:4000";
+}
+
+export function getWsBaseUrl(): string {
+  if (EXPLICIT_WS_URL && typeof window === "undefined") return EXPLICIT_WS_URL;
+  if (typeof window !== "undefined") {
+    const host = window.location.hostname;
+    if (host === "localhost" || host === "127.0.0.1") {
+      const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
+      const port = EXPLICIT_WS_URL ? new URL(EXPLICIT_WS_URL).port || "4000" : "4000";
+      return `${wsProto}//${host}:${port}`;
+    }
+  }
+  return EXPLICIT_WS_URL ?? getApiBaseUrl().replace(/^http/, "ws");
+}
+
+export const API_BASE_URL = EXPLICIT_API_URL ?? "http://localhost:4000";
+export const WS_BASE_URL = EXPLICIT_WS_URL ?? API_BASE_URL.replace(/^http/, "ws");
 
 export interface MatchSummary {
   id: string;
@@ -95,22 +124,40 @@ async function requestJson<T>(
   path: string,
   init?: RequestInit & { token?: string | null },
 ): Promise<T> {
+  const baseUrl = getApiBaseUrl();
   const headers: Record<string, string> = {
     ...(init?.body ? { "Content-Type": "application/json" } : {}),
     ...(init?.token ? { Authorization: `Bearer ${init.token}` } : {}),
   };
-  const res = await fetch(`${API_BASE_URL}${path}`, {
-    ...init,
-    headers: { ...headers, ...(init?.headers as Record<string, string> | undefined) },
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${baseUrl}${path}`, {
+      ...init,
+      headers: { ...headers, ...(init?.headers as Record<string, string> | undefined) },
+    });
+  } catch {
+    throw new ApiError(
+      0,
+      `Cannot reach the API at ${baseUrl}. Make sure the API server is running and CORS allows this page.`,
+    );
+  }
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
     const retryHeader = res.headers.get("retry-after");
-    throw new ApiError(
-      res.status,
-      typeof data.error === "string" ? data.error : `Request failed (${res.status})`,
-      retryHeader ? Number(retryHeader) : undefined,
-    );
+    let message =
+      typeof data.error === "string" ? data.error : `Request failed (${res.status})`;
+    if (data.details && typeof data.details === "object") {
+      const fieldMsgs: string[] = [];
+      for (const [field, errs] of Object.entries(data.details as Record<string, unknown>)) {
+        if (Array.isArray(errs) && errs.length > 0 && typeof errs[0] === "string") {
+          fieldMsgs.push(`${field}: ${errs[0]}`);
+        }
+      }
+      if (fieldMsgs.length > 0) {
+        message = fieldMsgs.join(" · ");
+      }
+    }
+    throw new ApiError(res.status, message, retryHeader ? Number(retryHeader) : undefined);
   }
   return data as T;
 }

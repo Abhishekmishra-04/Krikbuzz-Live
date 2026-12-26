@@ -1,6 +1,6 @@
 // Minimal offline-first PWA service worker for Krikbuzz Live shell.
-// Never caches mutating API calls or WebSocket traffic.
-const CACHE_NAME = "krikbuzz-shell-v1";
+// Never intercepts cross-origin requests, API calls, or WebSocket traffic.
+const CACHE_NAME = "krikbuzz-shell-v2";
 const SHELL_ASSETS = ["/", "/manifest.json"];
 
 self.addEventListener("install", (event) => {
@@ -25,12 +25,16 @@ self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.method !== "GET") return;
   const url = new URL(req.url);
-  if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/ws")) return;
+  // Never touch cross-origin API calls (e.g. :4000) or /api or /ws paths
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith("/api/") || url.pathname === "/api" || url.pathname.startsWith("/ws")) {
+    return;
+  }
 
   event.respondWith(
     fetch(req)
       .then((res) => {
-        if (res.ok && url.origin === self.location.origin) {
+        if (res.ok) {
           const copy = res.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => {});
         }

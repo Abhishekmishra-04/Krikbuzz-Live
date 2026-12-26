@@ -1,4 +1,4 @@
-import { WS_BASE_URL, fetchBallsSince, type ChatItem, type FeedBall } from "./api";
+import { getWsBaseUrl, fetchBallsSince, type ChatItem, type FeedBall } from "./api";
 import type { LeaderboardRow } from "@krikbuzz/shared";
 
 export type ConnectionStatus = "connecting" | "live" | "reconnecting" | "offline";
@@ -93,7 +93,7 @@ export class KrikbuzzLiveClient {
     if (this.stopped) return;
     this.callbacks.onStatus(isReconnect ? "reconnecting" : "connecting");
 
-    const url = `${WS_BASE_URL}/ws?matchId=${encodeURIComponent(this.matchId)}&since=${this.lastSeq}`;
+    const url = `${getWsBaseUrl()}/ws?matchId=${encodeURIComponent(this.matchId)}&since=${this.lastSeq}`;
     const ws = new WebSocket(url);
     this.ws = ws;
 

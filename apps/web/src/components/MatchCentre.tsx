@@ -358,6 +358,18 @@ export function MatchCentre() {
     };
   }, [bootstrap]);
 
+  // If the user booted while offline (showing cached scorecard), auto-bootstrap & reconnect when back online
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onOnline = () => {
+      if (!clientRef.current) {
+        void bootstrap();
+      }
+    };
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [bootstrap]);
+
   useEffect(() => {
     if (!match || !authToken) {
       setMyPredictions([]);

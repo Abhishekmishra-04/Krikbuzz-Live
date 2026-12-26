@@ -94,10 +94,21 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     });
   const log = deps.onLog ?? ((data) => console.warn(JSON.stringify(data)));
 
-  const allowedOrigins = deps.corsOrigin
+  const rawOrigins = deps.corsOrigin
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
+
+  // Automatically treat http://localhost:<port> and http://127.0.0.1:<port> as paired local origins
+  const expandedOrigins = new Set<string>(rawOrigins);
+  for (const origin of rawOrigins) {
+    if (origin.startsWith("http://localhost:")) {
+      expandedOrigins.add(origin.replace("http://localhost:", "http://127.0.0.1:"));
+    } else if (origin.startsWith("http://127.0.0.1:")) {
+      expandedOrigins.add(origin.replace("http://127.0.0.1:", "http://localhost:"));
+    }
+  }
+  const allowedOrigins = Array.from(expandedOrigins);
 
   app.register(cors, {
     origin: allowedOrigins.length === 1 && allowedOrigins[0] === "*" ? true : allowedOrigins,
