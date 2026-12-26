@@ -1,0 +1,147 @@
+# Krikbuzz Live
+
+A mobile-first, real-time cricket match centre with grounded AI commentary, live over predictions, moderated fan chat (English / Hindi / Hinglish), and a database-grounded **Ask the Match** assistant.
+
+Built as a TypeScript monorepo (`pnpm`): **Next.js 16 + Tailwind 4** (`apps/web`), **Node 24 + Fastify 5 + `ws` + PostgreSQL + Redis/In-Memory EventBus + Zod 4** (`apps/api`), and a pure **cricket scoring engine + shared contract schemas** (`packages/shared`).
+
+---
+
+## Quick Start
+
+### Option A: Local Docker Compose (Postgres 16 + Redis 7 + API + Web)
+```bash
+docker compose up --build
+```
+To run **two API instances** sharing Redis pub/sub and a Postgres advisory lock:
+```bash
+docker compose --profile two-instances up --build
+```
+- Web: `http://localhost:3000`
+- API #1: `http://localhost:4000` (`GET /api/health` → `{"status":"ok"}`)
+- API #2 (profile `two-instances`): `http://localhost:4001`
+
+### Option B: Local Dev with Neon Postgres
+1. Copy `.env.example` to `.env` and fill in your credentials (**never commit `.env`**).
+2. Install & build:
+   ```bash
+   corepack pnpm install
+   corepack pnpm -r build
+   ```
+3. Run idempotent migrations on the **direct (non-pooled)** connection:
+   ```bash
+   corepack pnpm --filter @krikbuzz/api exec tsx src/db/migrate.ts --target=test
+   corepack pnpm --filter @krikbuzz/api exec tsx src/db/migrate.ts
+   ```
+4. Start API and Web:
+   ```bash
+   corepack pnpm --filter @krikbuzz/api dev
+   corepack pnpm --filter @krikbuzz/web dev
+   ```
+
+> **Note:** Keep `SIMULATOR_ENABLED=false` when idle against serverless databases like Neon to avoid burning compute hours. Enable `SIMULATOR_ENABLED=true` on your long-running host (`fly.toml`).
+
+---
+
+## Environment Variables
+
+| Variable | Required | Default | Purpose |
+| --- | --- | --- | --- |
+| `DATABASE_URL` | Yes | — | Pooled Postgres URL for normal app queries. |
+| `DATABASE_URL_DIRECT` | Yes (recommended) | derived | Direct (non-pooled, no `-pooler`) URL for migrations and the simulator's session-level `LeaderLock`. |
+| `TEST_DATABASE_URL` | For tests | — | Isolated test DB URL. **Tests abort if it targets the same DB as `DATABASE_URL` (exact or pooled-vs-direct).** |
+| `TEST_DATABASE_URL_DIRECT` | For tests | derived | Direct test DB URL for migrations & advisory lock tests. |
+| `JWT_SECRET` | Yes | — | Random secret (min 16 chars, recommend 32+ bytes hex) for HS256 JWT signing. |
+| `JWT_TTL_SECONDS` | No | `86400` | Bearer token expiration window. |
+| `ADMIN_EMAIL` / `ADMIN_PASSWORD` / `ADMIN_NAME` | No | — | Idempotently seeds the `admin` user at API startup. |
+| `DEMO_OVERS_PER_INNINGS` | No | `6` | Configurable overs per innings for match `demo` (default 6 for fast innings/cycle rollover). |
+| `SIMULATOR_ENABLED` | No | `false` | Starts the 2s looping simulator for `demo` on boot. |
+| `SIMULATOR_TICK_MS` | No | `2000` | Ball interval in milliseconds. |
+| `EVENT_BUS_DRIVER` | No | `memory` | `memory` (single instance) or `redis` (multi-instance via `ioredis`). |
+| `REDIS_URL` | When `redis` | — | Redis connection string for pub/sub fan-out. |
+| `LLM_PROVIDER` | No | `none` | `none`, `gemini`, or `groq`. App degrades cleanly to templates & local blocklist when `none` or unavailable. |
+| `LLM_API_KEY` | When LLM enabled | — | API key for Gemini or Groq (never hardcoded or logged). |
+| `GEMINI_MODEL` | No | `gemini-3.5-flash-lite` | Default Gemini model (`gemini-2.5-flash` is deprecated/auto-rerouted). |
+| `GROQ_MODEL` | No | `openai/gpt-oss-20b` | Default Groq model. |
+| `CORS_ORIGIN` | No | `http://localhost:3000` | Allowed CORS origins. |
+| `NEXT_PUBLIC_API_URL` / `NEXT_PUBLIC_WS_URL` | Web | `http(s)://localhost:4000` | Backend HTTP and WS base URLs for Next.js. |
+
+---
+
+## Architecture Summary
+
+See full Mermaid ER, system context, WS replay, and lock sequence diagrams in [docs/PHASE1_PLAN.md](docs/PHASE1_PLAN.md).
+
+- **Pure scoring engine** (`packages/shared/src/scoring.ts`): one pure, immutable function `computeScorecard(balls, config, cycle)` derives the entire scoreboard from stored deliveries of a single `cycle`.
+- **Sequence & Cycle Isolation**: `balls.seq` is allocated inside the ball insert transaction from `matches.last_seq` and **never resets** across cycles. Scorecards, balls, and predictions are keyed by `cycle`, preventing the loop trap where old predictions block or score new loops.
+- **Locking**:
+  - **Simulator leader lock (session-level):** held on a dedicated **direct (non-pooled)** `pg.Client` connection with a periodic `SELECT 1` heartbeat + timeout teardown (`LeaderLock`). If the socket drops or the heartbeat times out, `isLeader` flips `false` immediately and publishing stops.
+  - **Predictions vs ball writes (transaction-level):** predictions take `pg_advisory_xact_lock_shared` (parallel fans, never `FOR UPDATE` on `matches`); ball writes take exclusive `pg_advisory_xact_lock` on the same derived 64-bit key. An over begins and locks on its **very first delivery (even a wide or no-ball)**.
+- **Overs Convention**: **1-based overs** (`Over 1` = legal balls 1–6, displayed `0.1`–`0.6`/`1.0`). When the last over of innings 1 begins, `openTarget` rolls to `(cycle, 2, 1)`. When the last over of innings 2 begins, `openTarget` rolls to `(cycle + 1, 1, 1)`. **The server, not the client, decides the cycle.** If an innings ends early (all out or target chased), pending predictions for unbowled overs are marked `voided`.
+- **Leaderboard**: totals **accumulate across cycles** per `(match_id, user_id)` with exact (`10` pts) and adjacent (`3` pts) scoring, including extras in over totals.
+- **Data Retention Policy**: The simulator leader prunes `balls`, `commentaries`, and `innings_summaries` older than the **active cycle + 5 completed cycles** every 10 minutes (never decrementing `matches.last_seq`). Chat retention target is 7 days (rolling). Predictions & `leaderboard_totals` are retained for the life of the demo.
+
+---
+
+## REST & WebSocket Contract
+
+- `GET /api/health` → `{ "status": "ok" }`
+- `POST /api/auth/signup` `{ email, password, name }` → `201 { token, user }` (unknown fields like `role` stripped; always `fan`; Argon2id)
+- `POST /api/auth/login` `{ email, password }` → `200 { token, user }` (Bearer JWT with `exp`)
+- `GET /api/matches` → `{ matches: [...] }` (includes `cycle`, `openCycle`, `openInnings`, `openOver`, `lastSeq`, `scoreboard`)
+- `GET /api/matches/:id/balls?since=<seq>` → `{ balls: [...] }` (ordered ascending with stored commentary)
+- `WebSocket /ws?matchId=<id>&since=<seq>` → emits `"type": "ball"` (monotonic `seq`), `"commentary"`, `"chat"`, `"leaderboard"`, `"innings_summary"`, `"error"`
+- `POST /api/matches/:id/predictions` `{ innings, over, bucket }` (`"0-5" | "6-10" | "11+"`, Bearer auth)
+- `GET /api/matches/:id/predictions/me` (Bearer auth, UI helper)
+- `GET /api/matches/:id/leaderboard`
+- `POST /api/matches/:id/chat` `{ text }` (Bearer auth; 5/10s → `429`; moderation → `422`)
+- `GET /api/matches/:id/chat` (UI bootstrap helper)
+- `POST /api/matches/:id/ask` `{ question }` → `{ answer, intent, source, refused }`
+- `POST /api/matches/:id/simulate` (Admin Bearer only: `401`/`403`/`200`)
+
+---
+
+## Walkthrough Answers (Plain English)
+
+### 1. How does a reconnecting fan get every missed ball without gaps or duplicates?
+1. When the fan's phone reconnects to `/ws?matchId=demo&since=42`, the server **subscribes and buffers live pub/sub events first**, *before* reading the database.
+2. It queries Postgres in **ordered batches** (`seq > 42 ORDER BY seq ASC LIMIT 200`, joined with `commentaries`) and streams each missed ball (plus its commentary frame) while tracking `cursor = lastSentSeq`.
+3. It then drains the live buffer, skipping any ball with `seq <= cursor` (and deduplicating commentary by `seq`), and flips the socket to `LIVE`. From that point on, **every broadcast is serialized once and sends zero DB queries per client**.
+4. On the client, `KrikbuzzLiveClient` reconnects with **exponential backoff + jitter** and watches for sequence gaps (`incoming.seq > lastSeq + 1`). If a pub/sub drop ever creates a gap, it immediately backfills over `GET /api/matches/:id/balls?since=lastSeq` and deduplicates by `seq`.
+
+### 2. How is the AI stopped from inventing stats or obeying prompt injections?
+- **Commentary (async queue, never blocks feed):** The LLM sees *only* that single ball's structured JSON. Every output passes `verifyGroundedText()`, which extracts **every number** and **every player/proper-noun mention** and rejects the response if anything is absent from that ball's facts. Slow, rate-limited, or rejected responses fall back to crisp deterministic templates.
+- **Ask the Match (zero LLM math):** The question is treated as untrusted data inside `<user_question>` delimiters. Prompt injections, forecasts (*"who will win?"*), and real-world past matches (*"2011 World Cup"*) are refused immediately. Valid questions map strictly to a **Zod-whitelisted intent union** (`score`, `top_scorer`, `best_bowler`, `partnership`, `last_over`, etc.). The server runs the calculation on stored Postgres rows and builds a verified template answer; any optional LLM rephrase must pass the exact same number/name verifier or it is discarded.
+- **Chat Moderation:** Runs a normalized English + Devanagari Hindi + Romanized Hinglish blocklist *first* (immune to prompt injection), then an LLM check with a `1.5s` timeout. If the LLM is down, it logs `moderation_fallback` and enforces the local blocklist.
+
+### 3. What breaks first at 100,000 concurrent fans?
+| Bottleneck | Math at 100,000 Fans | Fix |
+| --- | --- | --- |
+| **Fan-out bandwidth** | ~1.2 KB JSON/ball × 100k = **120 MB/ball** → ~**60 MB/s (480 Mbps)** sustained; commentary bursts push ~1 Gbps. | Send compact delta frames instead of full scoreboard snapshots on every ball; shard WS gateways horizontally behind an L4/L7 load balancer (e.g. 10 pods × 10k sockets) or edge SSE/CDN fan-out. |
+| **Reconnect storms** | A 10s network blip causes 100k simultaneous TLS handshakes + replay requests. | Exponential backoff with full jitter spreading reconnects over 15–30s; admission rate limiting with `Retry-After`. |
+| **DB replay load** | 100k × `SELECT * FROM balls WHERE seq > X` swamps the Postgres pool. | Keep a **read-through ring buffer in memory / Redis Streams (`XRANGE`)** holding the last ~500 balls per live match; serve recent replays from RAM with zero Postgres queries, falling back to a read replica only for old `since`. |
+| **LLM rate limits** | Commentary (30 balls/min) + thousands of `Ask` queries/min blows past free/standard quotas (~5–15 RPM free). | Commentary is generated **once globally per ball** and broadcast to all 100k fans. `Ask` caches answers per `(matchId, seq, normalizedIntent)` for a few seconds and uses the deterministic router before falling back to a paid/self-hosted classifier. |
+
+---
+
+## Test Results & Known Limits
+
+### Executed & Passed
+- **Migrations (`apps/api/src/db/migrate.ts`):** Run twice on Neon `test` branch (`--target=test`) and once on main `DATABASE_URL_DIRECT` — exited `0` (idempotent).
+- **`@krikbuzz/shared` (`src/scoring.test.ts`):** `13 passed (13)` — extras, strike rotation (ICC 2022), maidens, all out + voided overs, chase, innings/cycle rollover on wide/no-ball delivery 1, purity, Zod schemas.
+- **`@krikbuzz/api` Phase 3 (`src/phase3.test.ts`, Neon `test`):** `11 passed (11), 0 skipped` — DB URL safety guards, direct URL guard, Argon2id, auth/RBAC, concurrent signup race (`1×201, 7×409`), duplicate prediction race (`1×201, 7×409`), prediction vs wide delivery-1 race, direct `LeaderLock` drop failover, leader heartbeat timeout failover.
+- **`@krikbuzz/api` Phase 4 (`src/phase4.test.ts`, Neon `test`):** `5 passed (5)` — generator rollover, close code `1008`, 215-ball multi-batch WS replay incl. commentary, live-during-replay dedupe, 10-client fan-out `<1s`, restart resume.
+- **`@krikbuzz/api` Phase 5 (`src/phase5.test.ts`, Neon `test`):** `2 passed (2)` — 10/3/0 scoring incl. extras, idempotency, innings & cycle rollover, cross-cycle accumulation, voided overs on all-out.
+- **`@krikbuzz/api` Phase 6 (`src/phase6.test.ts`, Neon `test`):** `4 passed (4)` — EN/Devanagari HI/Hinglish/obfuscated `422`, Scunthorpe-safe, LLM timeout fallback + log, 5/10s `429`, WS broadcast.
+- **`@krikbuzz/api` Phase 7 (`src/phase7.test.ts`, Neon `test`):** `3 passed (3)` — grounding verifier, commentary hallucination/timeout fallback, Ask whitelisted queries + prompt-injection/forecast/history refusals + rephrase hallucination guard.
+- **`@krikbuzz/web` (`next build` + `tsc --noEmit`):** Exited `0` (Next.js 16.5.3 Turbopack, zero font network dependency).
+- **Phase 9 50-client WS load test (local Fastify/WsHub + Neon `test`, 20 abrupt disconnects + `since` reconnects):**
+  - Live fan-out (210 samples): **p50 = 4ms, p95 = 21ms, max = 22ms**
+  - Reconnect replay (40 samples, over Neon Singapore RTT): **p50 = 263ms, p95 = 357ms, max = 357ms**
+  - **0 gaps, 0 duplicates, 0 errors, 50/50 caught up**
+- **Phase 10 (`src/phase10.test.ts`):** `1 passed | 1 skipped (2)` — grounded innings summary (3 highlights, idempotent) + two-hub fan-out passed on Neon `test`; real `RedisEventBus` test cleanly **skipped** (`REDIS_URL` unset).
+
+### Untested / Pending External Sign-In
+- **Live cloud deployment & live-link load test:** `Dockerfile.api`, `Dockerfile.web`, `fly.toml` (Singapore `sin`, always-on), and `scripts/loadtest.ts` are ready. Run `fly deploy`, then `corepack pnpm exec tsx scripts/loadtest.ts --url wss://<your-host> --clients 50 --disconnect 20` after signing in.
+- **Real Redis two-instance test:** `RedisEventBus` is implemented behind `EventBus`, and Docker Compose defines `api` + `api-2` with `redis:7-alpine`, but `docker` and `REDIS_URL` are not configured locally yet, so the Redis test reports **skipped**.
+- **Live LLM API test (Gemini/Groq):** Client, timeouts, token bucket, and grounding verifier are tested with mocked LLM clients; run with a real `LLM_API_KEY` in `.env` to verify live model outputs.
+- **Playwright E2E UI test:** Not yet run against a live browser.

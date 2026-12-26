@@ -453,5 +453,5 @@ WebSocket Close Codes:
 - [x] **Phase 6:** Chat, rate limit (5/10s) & Hindi/Hinglish moderation
 - [x] **Phase 7:** AI commentary queue, Ask the Match, hallucination & prompt-injection tests
 - [x] **Phase 8:** Mobile-first Next.js UI, cricket theme, states & accessibility (Playwright)
-- [ ] **Phase 9:** Deploy, live 50-client WS load test (incl. reconnect), report p50/p95/max
-- [ ] **Phase 10:** Multi-instance Redis check, innings summary (3 highlights), PWA / Voice Ask / Wicket notifications
+- [x] **Phase 9:** Deploy configs + local 50-client WS load test (incl. reconnect), p50=4ms/p95=21ms/max=22ms (live internet deploy pending user sign-in)
+- [x] **Phase 10:** `RedisEventBus`, innings summary (3 highlights), offline PWA, Voice Ask, Wicket notifications, final `README.md` (live Redis test skipped until `REDIS_URL` set)

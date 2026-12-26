@@ -1,10 +1,13 @@
 import { CommentaryQueue } from "./ai/commentary.js";
 import { createLlmClient } from "./ai/llm-client.js";
+import { maybePublishInningsSummary } from "./ai/summary.js";
 import { loadConfig } from "./config.js";
 import { buildApp } from "./app.js";
 import { JwtService } from "./auth/jwt.js";
 import { seedAdminFromEnv } from "./auth/seed-admin.js";
 import { InMemoryEventBus } from "./bus/memory.js";
+import { RedisEventBus } from "./bus/redis.js";
+import type { EventBus } from "./bus/types.js";
 import { seedDemoMatch } from "./db/demo-fixture.js";
 import { runMigrations } from "./db/migrate.js";
 import { createDbPool } from "./db/pool.js";
@@ -25,7 +28,10 @@ async function main() {
     name: cfg.ADMIN_NAME,
   });
 
-  const eventBus = new InMemoryEventBus();
+  const eventBus: EventBus =
+    cfg.EVENT_BUS_DRIVER === "redis" && cfg.REDIS_URL
+      ? new RedisEventBus(cfg.REDIS_URL)
+      : new InMemoryEventBus();
   const jwt = new JwtService(cfg.JWT_SECRET, cfg.JWT_TTL_SECONDS);
   const llmClient = createLlmClient({
     provider: cfg.LLM_PROVIDER,
@@ -48,6 +54,7 @@ async function main() {
     tickMs: cfg.SIMULATOR_TICK_MS,
     onBallCommitted: (ballEvent) => {
       commentaryQueue.enqueue(ballEvent);
+      void maybePublishInningsSummary({ pool, eventBus, ballEvent });
     },
     onLog: (event, data) => console.log(JSON.stringify({ event, ...data })),
   });
