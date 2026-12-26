@@ -12,8 +12,8 @@ Last updated: `2026-12-27`
 | 4 | Simulator & WebSocket hub | **Done** | committed | Generator unit + 4 Neon WS/simulator tests (**5 passed, 0 skipped**); 215-ball multi-batch replay incl. commentary, live-during-replay dedupe, 10-client fan-out <1s, restart resume, close `1008`. |
 | 5 | Predictions & leaderboard | **Done** | committed | Added `GET /api/matches/:id/predictions/me`; **2/2 Neon tests passed** (10/3/0 incl. extras, idempotent scoring, innings+cycle rollover, cross-cycle accumulation, voided overs). |
 | 6 | Chat, rate limit & AI moderation | **Done** | committed | **4/4 passed** (5/10s sliding-window `429`, EN/Devanagari HI/Hinglish/obfuscated `422`, Scunthorpe-safe, LLM timeout fallback + structured log, WS live broadcast). |
-| 7 | AI commentary & Ask | In progress | — | — |
-| 8 | Mobile-first Web UI & accessibility | Waiting | — | — |
+| 7 | AI commentary & Ask | **Done** | committed | **3/3 passed** (grounding verifier rejects wrong numbers/players/names, async non-blocking commentary queue with timeout fallback, Ask whitelisted intents + refusal of injection/forecasts/history + rephrase hallucination guard). |
+| 8 | Mobile-first Web UI & accessibility | In progress | — | — |
 | 9 | Deploy & 50-client live WS load test | Waiting | — | — |
 | 10 | Redis two-instance, innings summary, PWA, final README | Waiting | — | — |
 

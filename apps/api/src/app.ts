@@ -1,6 +1,7 @@
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import cors from "@fastify/cors";
 import {
+  askRequestSchema,
   ballsQuerySchema,
   chatRequestSchema,
   computeScorecard,
@@ -13,6 +14,7 @@ import {
   type UserPublic,
 } from "@krikbuzz/shared";
 import type pg from "pg";
+import { answerMatchQuestion } from "./ai/ask.js";
 import { createLlmClient, type LlmClient } from "./ai/llm-client.js";
 import { JwtService, type TokenPayload } from "./auth/jwt.js";
 import { hashPassword, verifyPassword } from "./auth/password.js";
@@ -82,6 +84,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
   });
 
   const chatRateLimiter = deps.chatRateLimiter ?? new InMemoryRateLimiter(5, 10_000);
+  const askRateLimiter = new InMemoryRateLimiter(20, 60_000);
   const llmClient =
     deps.llmClient ??
     createLlmClient({
@@ -502,8 +505,33 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     return reply.code(201).send({ message: chatMsg });
   });
 
-  app.post<{ Params: { id: string } }>("/api/matches/:id/ask", async (_req, reply) => {
-    return reply.code(501).send({ error: "Ask endpoint will be implemented in Phase 7" });
+  app.post<{ Params: { id: string } }>("/api/matches/:id/ask", async (req, reply) => {
+    const matchId = req.params.id;
+    const match = await getMatchRow(deps.pool, matchId);
+    if (!match) {
+      return reply.code(404).send({ error: "Match not found" });
+    }
+    const parsed = askRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.code(400).send({
+        error: "Invalid ask question",
+        details: parsed.error.flatten().fieldErrors,
+      });
+    }
+    const rlKey = `ask:${req.ip}:${matchId}`;
+    const rl = await askRateLimiter.check(rlKey);
+    if (!rl.allowed) {
+      reply.header("Retry-After", String(rl.retryAfterSec));
+      return reply.code(429).send({ error: "Too many Ask requests, please wait a moment" });
+    }
+
+    const result = await answerMatchQuestion({
+      pool: deps.pool,
+      matchId,
+      question: parsed.data.question,
+      llm: llmClient,
+    });
+    return reply.code(200).send(result);
   });
 
   // ── Admin-only Simulate Control ─────────────────────────────────────────────

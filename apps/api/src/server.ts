@@ -1,3 +1,5 @@
+import { CommentaryQueue } from "./ai/commentary.js";
+import { createLlmClient } from "./ai/llm-client.js";
 import { loadConfig } from "./config.js";
 import { buildApp } from "./app.js";
 import { JwtService } from "./auth/jwt.js";
@@ -25,6 +27,18 @@ async function main() {
 
   const eventBus = new InMemoryEventBus();
   const jwt = new JwtService(cfg.JWT_SECRET, cfg.JWT_TTL_SECONDS);
+  const llmClient = createLlmClient({
+    provider: cfg.LLM_PROVIDER,
+    apiKey: cfg.LLM_API_KEY,
+    geminiModel: cfg.GEMINI_MODEL,
+    groqModel: cfg.GROQ_MODEL,
+  });
+  const commentaryQueue = new CommentaryQueue({
+    pool,
+    eventBus,
+    llm: llmClient,
+    onLog: (data) => console.warn(JSON.stringify(data)),
+  });
 
   const simulator = new MatchSimulator({
     pool,
@@ -32,6 +46,9 @@ async function main() {
     eventBus,
     matchId: "demo",
     tickMs: cfg.SIMULATOR_TICK_MS,
+    onBallCommitted: (ballEvent) => {
+      commentaryQueue.enqueue(ballEvent);
+    },
     onLog: (event, data) => console.log(JSON.stringify({ event, ...data })),
   });
 
@@ -40,6 +57,8 @@ async function main() {
     eventBus,
     jwt,
     corsOrigin: cfg.CORS_ORIGIN,
+    llmClient,
+    onLog: (data) => console.warn(JSON.stringify(data)),
     onSimulateAction: async (matchId, action) => {
       if (matchId === "demo") {
         if (action === "start") {
@@ -68,6 +87,7 @@ async function main() {
   }
 
   const close = async () => {
+    commentaryQueue.close();
     await simulator.stop();
     await wsHub.close();
     await app.close();

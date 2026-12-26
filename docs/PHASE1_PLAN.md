@@ -451,7 +451,7 @@ WebSocket Close Codes:
 - [x] **Phase 4:** Simulator (advisory lock), Redis pub/sub, WS hub & replay/gap tests
 - [x] **Phase 5:** Predictions (race-free lock) & idempotent leaderboard
 - [x] **Phase 6:** Chat, rate limit (5/10s) & Hindi/Hinglish moderation
-- [ ] **Phase 7:** AI commentary queue, Ask the Match, hallucination & prompt-injection tests
+- [x] **Phase 7:** AI commentary queue, Ask the Match, hallucination & prompt-injection tests
 - [ ] **Phase 8:** Mobile-first Next.js UI, cricket theme, states & accessibility (Playwright)
 - [ ] **Phase 9:** Deploy, live 50-client WS load test (incl. reconnect), report p50/p95/max
 - [ ] **Phase 10:** Multi-instance Redis check, innings summary (3 highlights), PWA / Voice Ask / Wicket notifications
