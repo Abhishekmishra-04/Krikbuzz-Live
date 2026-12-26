@@ -10,8 +10,8 @@ Last updated: `2026-12-27`
 | 2 | Scoring engine & pure unit tests (`packages/shared`) | Done | `6d2cc0b` | `13 passed (13)`, typecheck + build passed |
 | 3 | Auth, Neon schema/locks, EventBus interface, Fastify API, concurrency tests | **Done** | `2c1a86b` | Both Neon hosts TCP `True`; `migrate.ts --target=test` ×2 + main ×1 OK; **11 passed, 0 skipped** incl. heartbeat timeout failover. |
 | 4 | Simulator & WebSocket hub | **Done** | committed | Generator unit + 4 Neon WS/simulator tests (**5 passed, 0 skipped**); 215-ball multi-batch replay incl. commentary, live-during-replay dedupe, 10-client fan-out <1s, restart resume, close `1008`. |
-| 5 | Predictions & leaderboard | In progress | — | — |
-| 6 | Chat, rate limit & AI moderation | Waiting | — | — |
+| 5 | Predictions & leaderboard | **Done** | committed | Added `GET /api/matches/:id/predictions/me`; **2/2 Neon tests passed** (10/3/0 incl. extras, idempotent scoring, innings+cycle rollover, cross-cycle accumulation, voided overs). |
+| 6 | Chat, rate limit & AI moderation | In progress | — | — |
 | 7 | AI commentary & Ask | Waiting | — | — |
 | 8 | Mobile-first Web UI & accessibility | Waiting | — | — |
 | 9 | Deploy & 50-client live WS load test | Waiting | — | — |

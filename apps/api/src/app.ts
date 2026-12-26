@@ -337,6 +337,45 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
   });
 
   // ── Leaderboard (accumulated across cycles) ─────────────────────────────────
+  app.get<{ Params: { id: string } }>("/api/matches/:id/predictions/me", async (req, reply) => {
+    if (!(await requireAuth(req, reply))) return;
+    const matchId = req.params.id;
+    const res = await deps.pool.query<{
+      id: string;
+      cycle: number;
+      innings: number;
+      over_number: number;
+      bucket: string;
+      status: string;
+      actual_runs: number | null;
+      points_awarded: number | null;
+      created_at: Date;
+      scored_at: Date | null;
+    }>(
+      `SELECT id, cycle, innings, over_number, bucket, status, actual_runs, points_awarded, created_at, scored_at
+       FROM predictions
+       WHERE match_id = $1 AND user_id = $2
+       ORDER BY created_at DESC
+       LIMIT 30`,
+      [matchId, req.authUser!.sub],
+    );
+    return {
+      predictions: res.rows.map((r) => ({
+        id: r.id,
+        matchId,
+        cycle: r.cycle,
+        innings: r.innings,
+        over: r.over_number,
+        bucket: r.bucket,
+        status: r.status,
+        actualRuns: r.actual_runs,
+        pointsAwarded: r.points_awarded,
+        createdAt: r.created_at.toISOString(),
+        scoredAt: r.scored_at ? r.scored_at.toISOString() : null,
+      })),
+    };
+  });
+
   app.get<{ Params: { id: string } }>("/api/matches/:id/leaderboard", async (req, reply) => {
     const matchId = req.params.id;
     const match = await getMatchRow(deps.pool, matchId);
