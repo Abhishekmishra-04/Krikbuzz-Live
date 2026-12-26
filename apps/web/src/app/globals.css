@@ -1,0 +1,74 @@
+@import "tailwindcss";
+
+:root {
+  --bg-stadium: #06130f;
+  --bg-surface: #0b1f18;
+  --bg-elevated: #112b22;
+  --border-turf: #1d4436;
+  --ink-primary: #f2f7f4;
+  --ink-muted: #98b5a9;
+  --accent-gold: #f5b942;
+  --accent-emerald: #22c55e;
+  --accent-crimson: #ef4444;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  background-color: var(--bg-stadium);
+  color: var(--ink-primary);
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  overflow-x: hidden;
+}
+
+/* Stadium floodlight subtle atmospheric glow */
+.stadium-backdrop {
+  background:
+    radial-gradient(ellipse 80% 45% at 50% -10%, rgba(34, 197, 94, 0.16), transparent 65%),
+    radial-gradient(ellipse 60% 35% at 90% 10%, rgba(245, 185, 66, 0.08), transparent 60%),
+    linear-gradient(180deg, #071712 0%, #06130f 55%, #040d0a 100%);
+}
+
+/* Visible amber keyboard focus rings */
+:focus-visible {
+  outline: 2px solid var(--accent-gold);
+  outline-offset: 2px;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes momentPop {
+  0% {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.95);
+  }
+  15% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  85% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+}
+
+.animate-moment-pop {
+  animation: momentPop 2.4s ease-out forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-moment-pop {
+    animation: none;
+  }
+}
