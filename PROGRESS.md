@@ -8,9 +8,9 @@ Last updated: `2026-12-27`
 | --- | --- | --- | --- | --- |
 | 1 | Plan (architecture, data model, message schemas, assumptions) | Done | `43b5613` | `docs/PHASE1_PLAN.md` + `.gitignore` |
 | 2 | Scoring engine & pure unit tests (`packages/shared`) | Done | `6d2cc0b` | `13 passed (13)`, typecheck + build passed |
-| 3 | Auth, Neon schema/locks, EventBus interface, Fastify API, concurrency tests | **Done** | committed | Both Neon hosts TCP `True`; `migrate.ts --target=test` ×2 + main ×1 OK; **11 passed, 0 skipped** incl. heartbeat timeout failover. |
-| 4 | Simulator & WebSocket hub | In progress | — | — |
-| 5 | Predictions & leaderboard | Waiting | — | — |
+| 3 | Auth, Neon schema/locks, EventBus interface, Fastify API, concurrency tests | **Done** | `2c1a86b` | Both Neon hosts TCP `True`; `migrate.ts --target=test` ×2 + main ×1 OK; **11 passed, 0 skipped** incl. heartbeat timeout failover. |
+| 4 | Simulator & WebSocket hub | **Done** | committed | Generator unit + 4 Neon WS/simulator tests (**5 passed, 0 skipped**); 215-ball multi-batch replay incl. commentary, live-during-replay dedupe, 10-client fan-out <1s, restart resume, close `1008`. |
+| 5 | Predictions & leaderboard | In progress | — | — |
 | 6 | Chat, rate limit & AI moderation | Waiting | — | — |
 | 7 | AI commentary & Ask | Waiting | — | — |
 | 8 | Mobile-first Web UI & accessibility | Waiting | — | — |

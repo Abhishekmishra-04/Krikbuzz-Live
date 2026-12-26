@@ -448,7 +448,7 @@ WebSocket Close Codes:
 - [x] **Phase 1:** Plan, architecture diagrams, data model, message schemas, assumptions
 - [x] **Phase 2:** Scoring engine + pure unit tests (`packages/shared`)
 - [x] **Phase 3:** Auth, Fastify API, Postgres schema/migrations & contract tests
-- [ ] **Phase 4:** Simulator (advisory lock), Redis pub/sub, WS hub & replay/gap tests
+- [x] **Phase 4:** Simulator (advisory lock), Redis pub/sub, WS hub & replay/gap tests
 - [ ] **Phase 5:** Predictions (race-free lock) & idempotent leaderboard
 - [ ] **Phase 6:** Chat, rate limit (5/10s) & Hindi/Hinglish moderation
 - [ ] **Phase 7:** AI commentary queue, Ask the Match, hallucination & prompt-injection tests

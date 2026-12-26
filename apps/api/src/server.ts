@@ -6,6 +6,8 @@ import { InMemoryEventBus } from "./bus/memory.js";
 import { seedDemoMatch } from "./db/demo-fixture.js";
 import { runMigrations } from "./db/migrate.js";
 import { createDbPool } from "./db/pool.js";
+import { MatchSimulator } from "./simulator/simulator.js";
+import { WsHub } from "./ws/hub.js";
 
 async function main() {
   const cfg = loadConfig();
@@ -24,14 +26,50 @@ async function main() {
   const eventBus = new InMemoryEventBus();
   const jwt = new JwtService(cfg.JWT_SECRET, cfg.JWT_TTL_SECONDS);
 
+  const simulator = new MatchSimulator({
+    pool,
+    directDatabaseUrl: cfg.directDatabaseUrl,
+    eventBus,
+    matchId: "demo",
+    tickMs: cfg.SIMULATOR_TICK_MS,
+    onLog: (event, data) => console.log(JSON.stringify({ event, ...data })),
+  });
+
   const app = buildApp({
     pool,
     eventBus,
     jwt,
     corsOrigin: cfg.CORS_ORIGIN,
+    onSimulateAction: async (matchId, action) => {
+      if (matchId === "demo") {
+        if (action === "start") {
+          await simulator.start();
+          return simulator.status();
+        }
+        if (action === "pause") {
+          await simulator.stop();
+          return simulator.status();
+        }
+        if (action === "step") {
+          await simulator.stepOnce({ requireLeader: false });
+          return simulator.status();
+        }
+        return simulator.status();
+      }
+      return { ok: false, status: "unsupported_match", lastSeq: 0, cycle: 1 };
+    },
   });
 
+  const wsHub = new WsHub({ pool, eventBus });
+  wsHub.attach(app.server);
+
+  if (cfg.SIMULATOR_ENABLED) {
+    await simulator.start();
+  }
+
   const close = async () => {
+    await simulator.stop();
+    await wsHub.close();
     await app.close();
     await eventBus.close();
     await pool.end();
