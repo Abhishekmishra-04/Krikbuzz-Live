@@ -95,10 +95,12 @@ sequenceDiagram
     H->>H: Validate matchId & since
     H->>H: Register socket in room [state = BUFFERING]
     Note over H,R: Live Redis events are appended to socket's bounded buffer
-    H->>DB: SELECT balls WHERE match_id=$1 AND seq > 42 ORDER BY seq ASC
-    DB-->>H: Rows seq 43..48 (+ stored commentary)
-    H->>C: Send backlog frames (43..48), track lastSentSeq = 48
-    H->>H: Drain buffer where seq > 48 (dedupe by seq), send 49
+    loop Ordered replay batches (LIMIT 200 per cursor page)
+        H->>DB: SELECT balls LEFT JOIN commentaries WHERE match_id=$1 AND seq > cursor ORDER BY seq ASC LIMIT 200
+        DB-->>H: Batch rows (ball + stored commentary)
+        H->>C: Send ball frames and separate commentary frames (track lastSentSeq)
+    end
+    H->>H: Drain buffer where seq > lastSentSeq (dedupe by seq), incl. commentary
     H->>H: Transition socket [state = LIVE]
     R-->>H: Live ball seq 50
     H->>H: JSON.stringify ONCE for entire room
@@ -111,27 +113,31 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
     participant Fan as Fan (POST /predictions)
-    participant Sim as Simulator (Ball 1 of Over N)
+    participant Sim as Simulator (First delivery of Over N)
     participant DB as PostgreSQL
 
     par Concurrent attempt at over boundary
-        Fan->>DB: BEGIN; SELECT ... FROM matches WHERE id=$1 FOR UPDATE
-        Sim->>DB: BEGIN; SELECT ... FROM matches WHERE id=$1 FOR UPDATE
+        Fan->>DB: BEGIN; SELECT pg_advisory_xact_lock_shared(matchLockKey)
+        Sim->>DB: BEGIN; SELECT pg_advisory_xact_lock(matchLockKey)
     end
-    Note over DB: Row lock serializes both transactions strictly
-    alt Sim wins lock
-        Sim->>DB: INSERT ball (cycle C, innings I, over N, legal_in_over=1)
-        Sim->>DB: UPDATE matches SET open_over = N + 1
-        Sim->>DB: COMMIT + publish ball
-        Fan->>DB: Reads open_over = N + 1 (or sees ball exists for N) -> ROLLBACK
+    Note over DB: Per-match xact advisory lock: shared lets fans<br/>insert in parallel; exclusive serializes ball writes.<br/>Predictions never take FOR UPDATE on matches.
+    alt Sim wins exclusive lock
+        Sim->>DB: UPDATE matches SET last_seq = last_seq + 1 RETURNING last_seq
+        Sim->>DB: INSERT ball (cycle C, innings I, over N, delivery_index=1)
+        Note over Sim,DB: Over starts at its FIRST delivery (even wide or no-ball)
+        Sim->>DB: UPDATE matches SET open_cycle/open_innings/open_over
+        Sim->>DB: COMMIT
+        Sim->>Sim: Publish ball to Redis ONLY after COMMIT
+        Fan->>DB: Reads open target != (I, N) -> ROLLBACK
         Fan-->>Fan: 409 Conflict (over already locked)
-    else Fan wins lock
-        Fan->>DB: Verify (C, I, N) == (open_cycle, open_innings, open_over)
+    else Fan wins shared lock
+        Fan->>DB: Read (open_cycle, open_innings, open_over) from matches
+        Fan->>DB: Verify server-assigned cycle matches open target (I, N)
+        Fan->>DB: Verify no delivery exists for (match, open_cycle, I, N)
         Fan->>DB: INSERT prediction (UNIQUE match,cycle,innings,over,user)
         Fan->>DB: COMMIT -> 201 Created
-        Sim->>DB: Inserts ball 1 of over N, locks N
     end
-    Note over Sim,DB: After 6th legal ball (or innings end) of over N:<br/>Compute over runs (incl. extras), score rows WHERE scored_at IS NULL,<br/>and increment leaderboard totals atomically in one transaction.
+    Note over Sim,DB: After 6th legal ball (or innings end) of over N:<br/>Compute over runs (incl. extras), score pending rows atomically.<br/>If innings ends early, mark predictions for never-bowled overs as 'voided'.
 ```
 
 ---
@@ -215,6 +221,7 @@ erDiagram
         int over_number "1-based"
         uuid user_id FK
         text bucket "0-5 | 6-10 | 11+"
+        text status "pending | scored | voided"
         int actual_runs "nullable until scored"
         int points_awarded "nullable until scored (10|3|0)"
         timestamptz created_at
@@ -253,10 +260,13 @@ erDiagram
 
 - `users`: `UNIQUE (lower(email))`, `CHECK (role IN ('fan', 'admin'))`
 - `balls`: `PRIMARY KEY (match_id, seq)`, `UNIQUE (match_id, cycle, innings, over_number, delivery_index)`, `INDEX idx_balls_replay (match_id, seq ASC)`, `INDEX idx_balls_cycle_innings (match_id, cycle, innings, seq ASC)`
-- `predictions`: `UNIQUE (match_id, cycle, innings, over_number, user_id)`, `CHECK (bucket IN ('0-5', '6-10', '11+'))`, `CHECK (innings IN (1, 2))`, `CHECK (over_number >= 1)`, `INDEX idx_predictions_unscored (match_id, cycle, innings, over_number) WHERE scored_at IS NULL`
-- `leaderboard_totals`: `INDEX idx_leaderboard_rank (match_id, points DESC, exact_hits DESC, updated_at ASC)`
+- `predictions`: `UNIQUE (match_id, cycle, innings, over_number, user_id)`, `CHECK (bucket IN ('0-5', '6-10', '11+'))`, `CHECK (status IN ('pending', 'scored', 'voided'))`, `CHECK (innings IN (1, 2))`, `CHECK (over_number >= 1)`, `INDEX idx_predictions_pending (match_id, cycle, innings, over_number) WHERE status = 'pending'`
+- `leaderboard_totals`: `INDEX idx_leaderboard_rank (match_id, points DESC, exact_hits DESC, updated_at ASC)` — **totals accumulate across cycles** for each `(match_id, user_id)`.
 - `chat_messages`: `INDEX idx_chat_recent (match_id, created_at DESC)`
-- **Advisory Lock Key**: `hashtext('krikbuzz:sim:demo')` (64-bit stable int constant `420911001` defined in code, held on a **dedicated** non-pooled `pg.Client` connection per simulating match).
+- **Locking keys:**
+  - **Simulator leadership lock (session-level):** `pg_try_advisory_lock(420911001)` held on a dedicated non-pooled `pg.Client` connection for `demo` (derived via stable hash for other match IDs).
+  - **Prediction vs ball-write lock (transaction-level):** `pg_advisory_xact_lock_shared(lockId)` for `POST /predictions` and `pg_advisory_xact_lock(lockId)` (exclusive) for the ball writer inside the ball insert transaction. Predictions never take `FOR UPDATE` on `matches`.
+  - **Sequence allocation:** inside the ball writer's exclusive transaction, `UPDATE matches SET last_seq = last_seq + 1 WHERE id = $1 RETURNING last_seq`. Publish to Redis only **after `COMMIT`**.
 
 ### Loop Trap Protection
 
@@ -291,7 +301,12 @@ Every loop cycle increments `matches.current_cycle` (`1, 2, 3, ...`).
 | `POST` | `/api/matches/:id/ask` | Public (IP/user RL) | `{ question: string (1..300) }` | `200 { "answer": string, "intent"?: string, "source"?: "template"\|"llm", "refused"?: bool }` |
 | `POST` | `/api/matches/:id/simulate` | Bearer (`admin` only) | `{ action?: "start"\|"pause"\|"step"\|"status" }` (default `"step"` or `"start"` depending on payload) | `200 { ok, status, lastSeq, cycle }` / `401` / `403` |
 
-> **1-based Overs Convention:** Over `1` consists of legal deliveries `1..6` (displayed as `0.1`..`0.6` / `1.0`). Over `k` consists of legal deliveries `6(k-1)+1 .. 6k`. While Over `k` is in play, `openOver` is `k + 1`. Before the first delivery of an innings, `openOver` is `1`.
+> **1-based Overs Convention & Next-Over Rollover:** Over `1` consists of legal deliveries `1..6` (displayed as `0.1`..`0.6` / `1.0`). Over `k` starts at its **first delivery (even a wide or no-ball)** and immediately locks predictions for `(cycle, innings, k)`.
+> - Innings 1, over `k < oversPerInnings` in play → open target is `(cycle, 1, k + 1)`.
+> - Innings 1, last over (`k == oversPerInnings`) in play (or innings 1 ended early) → open target is `(cycle, 2, 1)`.
+> - Innings 2, over `k < oversPerInnings` in play → open target is `(cycle, 2, k + 1)`.
+> - Innings 2, last over (`k == oversPerInnings`) in play (or innings 2/cycle ended early) → open target is `(cycle + 1, 1, 1)`.
+> - **The server, not the client, decides the cycle.** When an innings ends early (all out or target chased), any `pending` predictions for overs never bowled in that innings are marked `voided` (0 points, excluded from `total_scored`).
 
 ### 5.2 WebSocket Protocol
 
@@ -413,6 +428,7 @@ WebSocket Close Codes:
 5. **Admin `POST /api/matches/:id/simulate`:** Accepts optional `{ action?: "start" | "pause" | "step" | "status" }`. Empty body defaults to `"step"` (emits one ball immediately) so simple smoke tests see progress; simulator also auto-runs on server boot for match `demo`.
 6. **In-memory fallback vs Redis/Postgres:** Production and Docker Compose require Postgres and Redis. Unit tests run completely standalone without external services; integration/contract tests target real Postgres + Redis (or explicitly skip/report if unavailable locally).
 7. **Ask endpoint auth:** Public (with lightweight per-IP/user rate limit of 20 req/min) so contract tests can call it with or without a Bearer token.
+8. **Leaderboard accumulation across cycles:** `leaderboard_totals` accumulates points, exact hits, adjacent hits, and `total_scored` across all cycles of a match (`(match_id, user_id)`). Predictions remain keyed by `(match_id, cycle, innings, over_number, user_id)` so old cycles never block or score new ones, while voided predictions from never-bowled overs do not affect leaderboard totals.
 
 ---
 
@@ -430,7 +446,7 @@ WebSocket Close Codes:
 ## 9. Phase Checklist
 
 - [x] **Phase 1:** Plan, architecture diagrams, data model, message schemas, assumptions
-- [ ] **Phase 2:** Scoring engine + pure unit tests (`packages/shared`)
+- [x] **Phase 2:** Scoring engine + pure unit tests (`packages/shared`)
 - [ ] **Phase 3:** Auth, Fastify API, Postgres schema/migrations & contract tests
 - [ ] **Phase 4:** Simulator (advisory lock), Redis pub/sub, WS hub & replay/gap tests
 - [ ] **Phase 5:** Predictions (race-free lock) & idempotent leaderboard
