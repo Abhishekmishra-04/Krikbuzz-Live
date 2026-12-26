@@ -2,18 +2,23 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import cors from "@fastify/cors";
 import {
   ballsQuerySchema,
+  chatRequestSchema,
   computeScorecard,
   loginRequestSchema,
   predictionRequestSchema,
   signupRequestSchema,
   simulateRequestSchema,
+  type ChatWsMessage,
   type Role,
   type UserPublic,
 } from "@krikbuzz/shared";
 import type pg from "pg";
+import { createLlmClient, type LlmClient } from "./ai/llm-client.js";
 import { JwtService, type TokenPayload } from "./auth/jwt.js";
 import { hashPassword, verifyPassword } from "./auth/password.js";
 import { type EventBus, matchEventsChannel } from "./bus/types.js";
+import { moderateChatMessage } from "./chat/moderation.js";
+import { InMemoryRateLimiter, type RateLimiter } from "./chat/rate-limit.js";
 import { type DeliveryDraft, commitBall } from "./db/ball-writer.js";
 import { acquireSharedMatchLock } from "./db/locks.js";
 import { withTransaction } from "./db/pool.js";
@@ -32,6 +37,12 @@ export interface AppDependencies {
   eventBus: EventBus;
   jwt: JwtService;
   corsOrigin: string;
+  /** Optional chat rate limiter override (default: 5 messages / 10s per user). */
+  chatRateLimiter?: RateLimiter;
+  /** Optional LLM client override (default: disabled / fallback mode). */
+  llmClient?: LlmClient;
+  /** Optional structured log callback. */
+  onLog?: (data: Record<string, unknown>) => void;
   /** Optional step handler injected by simulator (Phase 4). */
   onSimulateAction?: (
     matchId: string,
@@ -69,6 +80,16 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
   const app = Fastify({
     logger: false,
   });
+
+  const chatRateLimiter = deps.chatRateLimiter ?? new InMemoryRateLimiter(5, 10_000);
+  const llmClient =
+    deps.llmClient ??
+    createLlmClient({
+      provider: "none",
+      geminiModel: "gemini-3.5-flash-lite",
+      groqModel: "openai/gpt-oss-20b",
+    });
+  const log = deps.onLog ?? ((data) => console.warn(JSON.stringify(data)));
 
   const allowedOrigins = deps.corsOrigin
     .split(",")
@@ -386,10 +407,99 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     return { leaderboard };
   });
 
-  // ── Chat & Ask placeholders (implemented in Phases 6 & 7) ───────────────────
+  // ── Chat (5 msgs / 10s + blocklist & AI moderation) ─────────────────────────
+  app.get<{ Params: { id: string } }>("/api/matches/:id/chat", async (req, reply) => {
+    const matchId = req.params.id;
+    const match = await getMatchRow(deps.pool, matchId);
+    if (!match) {
+      return reply.code(404).send({ error: "Match not found" });
+    }
+    const rawLimit = Number((req.query as { limit?: string }).limit ?? 50);
+    const limit = Number.isFinite(rawLimit) ? Math.min(100, Math.max(1, Math.floor(rawLimit))) : 50;
+    const res = await deps.pool.query<{
+      id: string;
+      user_id: string;
+      user_name: string;
+      text: string;
+      created_at: Date;
+    }>(
+      `SELECT id, user_id, user_name, text, created_at
+       FROM chat_messages
+       WHERE match_id = $1
+       ORDER BY created_at DESC
+       LIMIT $2`,
+      [matchId, limit],
+    );
+    return {
+      messages: res.rows.reverse().map((r) => ({
+        type: "chat" as const,
+        matchId,
+        id: r.id,
+        userId: r.user_id,
+        userName: r.user_name,
+        text: r.text,
+        ts: r.created_at.toISOString(),
+      })),
+    };
+  });
+
   app.post<{ Params: { id: string } }>("/api/matches/:id/chat", async (req, reply) => {
     if (!(await requireAuth(req, reply))) return;
-    return reply.code(501).send({ error: "Chat endpoint will be implemented in Phase 6" });
+    const matchId = req.params.id;
+    const match = await getMatchRow(deps.pool, matchId);
+    if (!match) {
+      return reply.code(404).send({ error: "Match not found" });
+    }
+
+    const parsed = chatRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.code(400).send({
+        error: "Invalid chat message",
+        details: parsed.error.flatten().fieldErrors,
+      });
+    }
+
+    // Rate limit: 5 messages per 10 seconds per user
+    const rl = await chatRateLimiter.check(`chat:${req.authUser!.sub}`);
+    if (!rl.allowed) {
+      reply.header("Retry-After", String(rl.retryAfterSec));
+      return reply.code(429).send({
+        error: "Rate limit exceeded (max 5 messages per 10 seconds)",
+        retryAfterSec: rl.retryAfterSec,
+      });
+    }
+
+    // Moderation: local blocklist (EN/HI/Hinglish) -> LLM with short timeout -> fallback to blocklist
+    const mod = await moderateChatMessage(parsed.data.text, llmClient, {
+      timeoutMs: 1_500,
+      onFallbackLog: log,
+    });
+    if (!mod.allowed) {
+      return reply.code(422).send({
+        error: "Message rejected by moderation for abusive content",
+        source: mod.source,
+      });
+    }
+
+    const ins = await deps.pool.query<{ id: string; created_at: Date }>(
+      `INSERT INTO chat_messages (match_id, user_id, user_name, text, moderation_source)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING id, created_at`,
+      [matchId, req.authUser!.sub, req.authUser!.name, parsed.data.text, mod.source],
+    );
+
+    const chatMsg: ChatWsMessage = {
+      type: "chat",
+      matchId,
+      id: ins.rows[0]!.id,
+      userId: req.authUser!.sub,
+      userName: req.authUser!.name,
+      text: parsed.data.text,
+      ts: ins.rows[0]!.created_at.toISOString(),
+    };
+    await deps.eventBus.publish(matchEventsChannel(matchId), JSON.stringify(chatMsg));
+
+    return reply.code(201).send({ message: chatMsg });
   });
 
   app.post<{ Params: { id: string } }>("/api/matches/:id/ask", async (_req, reply) => {
