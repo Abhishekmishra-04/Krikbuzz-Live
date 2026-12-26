@@ -39,27 +39,122 @@ export async function acquireExclusiveMatchLock(
   await client.query("SELECT pg_advisory_xact_lock($1::bigint)", [key]);
 }
 
+export interface LeaderLockOptions {
+  /** How often to send a heartbeat query on the dedicated leader connection. Default: 5000ms. */
+  heartbeatIntervalMs?: number;
+  /** Max time to wait for the heartbeat query before assuming a silently dead socket. Default: 2500ms. */
+  heartbeatTimeoutMs?: number;
+  /** Optional custom heartbeat probe (used in tests to simulate a silently stalled socket). */
+  heartbeatProbe?: (client: pg.Client) => Promise<void>;
+}
+
 /**
  * Holds a session-level Postgres advisory lock on a dedicated DIRECT (non-pooled) connection.
- * If that connection drops or errors, leadership is immediately revoked and `onLost` fires
- * so the simulator stops publishing at once.
+ *
+ * Guarantees:
+ * - Refuses `-pooler` URLs explicitly.
+ * - Listens for socket `error` and `end` events.
+ * - Runs a periodic heartbeat query with a strict timeout to detect silently dead / half-open
+ *   sockets that never emit an error event promptly.
+ * - On drop, error, or heartbeat timeout, immediately sets `isLeader = false`, tears down the
+ *   connection, stops the timer, and invokes `onLost(reason)` so the simulator stops publishing.
  */
 export class LeaderLock {
   private client: pg.Client | null = null;
   private held = false;
   private released = false;
+  private heartbeatTimer: NodeJS.Timeout | null = null;
+  private heartbeatInFlight = false;
   private readonly key: string;
+  private readonly heartbeatIntervalMs: number;
+  private readonly heartbeatTimeoutMs: number;
+  private readonly heartbeatProbe: (client: pg.Client) => Promise<void>;
 
   constructor(
     private readonly directConnectionString: string,
     private readonly matchId: string,
     private readonly onLost?: (reason: string) => void,
+    options?: LeaderLockOptions,
   ) {
     this.key = advisoryLockKey(SIM_LEADER_LOCK_NS, matchId);
+    this.heartbeatIntervalMs = options?.heartbeatIntervalMs ?? 5_000;
+    this.heartbeatTimeoutMs = options?.heartbeatTimeoutMs ?? 2_500;
+    this.heartbeatProbe =
+      options?.heartbeatProbe ??
+      (async (c: pg.Client) => {
+        await c.query("SELECT 1");
+      });
   }
 
   get isLeader(): boolean {
     return this.held && !this.released;
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+    this.heartbeatInFlight = false;
+  }
+
+  private revoke(targetClient: pg.Client, reason: string, destroySocket: boolean): void {
+    if (this.client !== targetClient) return;
+    const wasLeader = this.held;
+    this.held = false;
+    this.client = null;
+    this.stopHeartbeat();
+
+    if (destroySocket) {
+      const stream = (
+        targetClient as unknown as { connection?: { stream?: { destroy?: () => void } } }
+      ).connection?.stream;
+      if (stream?.destroy) {
+        stream.destroy();
+      } else {
+        void targetClient.end().catch(() => {});
+      }
+    }
+
+    if (wasLeader && !this.released) {
+      this.onLost?.(reason);
+    }
+  }
+
+  private startHeartbeat(client: pg.Client): void {
+    this.stopHeartbeat();
+    this.heartbeatTimer = setInterval(() => {
+      if (!this.isLeader || this.client !== client || this.heartbeatInFlight) {
+        return;
+      }
+      this.heartbeatInFlight = true;
+      let timedOut = false;
+      const timeout = setTimeout(() => {
+        timedOut = true;
+        this.heartbeatInFlight = false;
+        this.revoke(
+          client,
+          `leader heartbeat timed out after ${this.heartbeatTimeoutMs}ms`,
+          true,
+        );
+      }, this.heartbeatTimeoutMs);
+      timeout.unref?.();
+
+      this.heartbeatProbe(client)
+        .then(() => {
+          if (timedOut) return;
+          clearTimeout(timeout);
+          this.heartbeatInFlight = false;
+        })
+        .catch((err) => {
+          if (timedOut) return;
+          clearTimeout(timeout);
+          this.heartbeatInFlight = false;
+          const msg = err instanceof Error ? err.message : String(err);
+          this.revoke(client, `leader heartbeat failed: ${msg}`, true);
+        });
+    }, this.heartbeatIntervalMs);
+    this.heartbeatTimer.unref?.();
   }
 
   async tryAcquire(): Promise<boolean> {
@@ -67,21 +162,11 @@ export class LeaderLock {
     this.released = false;
     const client = createDirectClient(this.directConnectionString);
 
-    const handleDisconnect = (reason: string) => {
-      if (this.client !== client) return;
-      const wasLeader = this.held;
-      this.held = false;
-      this.client = null;
-      if (wasLeader && !this.released) {
-        this.onLost?.(reason);
-      }
-    };
-
     client.on("error", (err) => {
-      handleDisconnect(`leader connection error: ${err.message}`);
+      this.revoke(client, `leader connection error: ${err.message}`, false);
     });
     client.on("end", () => {
-      handleDisconnect("leader connection ended");
+      this.revoke(client, "leader connection ended", false);
     });
 
     await client.connect();
@@ -97,6 +182,7 @@ export class LeaderLock {
       }
       this.client = client;
       this.held = true;
+      this.startHeartbeat(client);
       return true;
     } catch (err) {
       await client.end().catch(() => {});
@@ -106,6 +192,7 @@ export class LeaderLock {
 
   async release(): Promise<void> {
     this.released = true;
+    this.stopHeartbeat();
     const wasHeld = this.held;
     this.held = false;
     const client = this.client;

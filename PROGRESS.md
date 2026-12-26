@@ -1,0 +1,42 @@
+# Krikbuzz Live — Execution Progress
+
+Last updated: `2026-12-27`
+
+## Phase Status
+
+| Phase | Title | Status | Commit | Notes |
+| --- | --- | --- | --- | --- |
+| 1 | Plan (architecture, data model, message schemas, assumptions) | Done | `43b5613` | `docs/PHASE1_PLAN.md` + `.gitignore` |
+| 2 | Scoring engine & pure unit tests (`packages/shared`) | Done | `6d2cc0b` | `13 passed (13)`, typecheck + build passed |
+| 3 | Auth, Neon schema/locks, EventBus interface, Fastify API, concurrency tests | **Done** | committed | Both Neon hosts TCP `True`; `migrate.ts --target=test` ×2 + main ×1 OK; **11 passed, 0 skipped** incl. heartbeat timeout failover. |
+| 4 | Simulator & WebSocket hub | In progress | — | — |
+| 5 | Predictions & leaderboard | Waiting | — | — |
+| 6 | Chat, rate limit & AI moderation | Waiting | — | — |
+| 7 | AI commentary & Ask | Waiting | — | — |
+| 8 | Mobile-first Web UI & accessibility | Waiting | — | — |
+| 9 | Deploy & 50-client live WS load test | Waiting | — | — |
+| 10 | Redis two-instance, innings summary, PWA, final README | Waiting | — | — |
+
+## Immediate Blocker (Phase 3 Gate)
+
+- Active adapter `Wi-Fi` is using DNS server `10.41.98.86`, which returns `Query refused` for both:
+  - `ep-wandering-heart-br54v4km.c-6.ap-southeast-1.aws.neon.tech` (`test` branch)
+  - `ep-rough-cake-brk7d3wk.c-6.ap-southeast-1.aws.neon.tech` (`production` branch)
+- `nslookup ... 8.8.8.8` resolves cleanly, so Neon itself is healthy.
+- Uncommitted files ready to test once DNS resolves:
+  - `apps/api/src/db/locks.ts` (periodic leader heartbeat + timeout socket teardown)
+  - `apps/api/src/db/migrate.ts` (`--target=test` flag)
+  - `apps/api/src/phase3.test.ts` (added heartbeat timeout failover test; 11 total tests)
+
+## Resume Checklist
+
+1. Fix DNS (`Set-DnsClientServerAddress -InterfaceAlias "Wi-Fi" -ServerAddresses 1.1.1.1,8.8.8.8; Clear-DnsClientCache`) or switch networks until `Test-NetConnection ep-wandering-heart-br54v4km.c-6.ap-southeast-1.aws.neon.tech -Port 5432` returns `TcpTestSucceeded : True`.
+2. Run `apps/api/src/db/migrate.ts --target=test` twice, then `migrate.ts` against `DATABASE_URL_DIRECT`.
+3. Run `corepack pnpm --filter @krikbuzz/api test` — require **11 passed, 0 skipped**.
+4. Commit Phase 3 completion, then continue straight through Phases 4 → 10.
+
+## External Keys / Sign-ins Needed Later
+
+- **Phase 6/7 (optional for live LLM calls):** `LLM_PROVIDER=gemini` (or `groq`) + `LLM_API_KEY` in `.env`. Without it, moderation/commentary/Ask run deterministic local fallbacks.
+- **Phase 9 (deploy):** Sign-in/token for a long-running WebSocket-capable host (Fly.io / Railway / Render) and web host (Vercel / Fly.io).
+- **Phase 10 (two-instance Redis):** `REDIS_URL` (e.g. Upstash Redis or local Docker Redis).

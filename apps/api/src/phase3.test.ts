@@ -395,4 +395,51 @@ describe.skipIf(!hasTestDb)("Phase 3 Neon Postgres contract & concurrency tests"
       await leader2.release();
     }
   });
+
+  it("revokes leadership and tears down the socket when a heartbeat times out (silently dead socket)", async () => {
+    let lostReason: string | null = null;
+    let shouldStall = false;
+    // Healthy until `shouldStall` flips true, then simulates a silently hung socket
+    const stalledLeader = new LeaderLock(
+      TEST_DB_URL_DIRECT!,
+      "demo-heartbeat",
+      (reason) => {
+        lostReason = reason;
+      },
+      {
+        heartbeatIntervalMs: 100,
+        heartbeatTimeoutMs: 500,
+        heartbeatProbe: (client) =>
+          shouldStall
+            ? new Promise<void>(() => {})
+            : client.query("SELECT 1").then(() => undefined),
+      },
+    );
+    const standbyLeader = new LeaderLock(TEST_DB_URL_DIRECT!, "demo-heartbeat");
+
+    try {
+      expect(await stalledLeader.tryAcquire()).toBe(true);
+      expect(stalledLeader.isLeader).toBe(true);
+      expect(await standbyLeader.tryAcquire()).toBe(false);
+
+      // Now simulate the socket silently hanging mid-session
+      shouldStall = true;
+      await new Promise((r) => setTimeout(r, 900));
+
+      expect(stalledLeader.isLeader).toBe(false);
+      expect(lostReason).toMatch(/heartbeat timed out/i);
+
+      // Socket teardown releases the session lock so standby can take over
+      let acquired = false;
+      for (let i = 0; i < 8; i++) {
+        acquired = await standbyLeader.tryAcquire();
+        if (acquired) break;
+        await new Promise((r) => setTimeout(r, 400));
+      }
+      expect(acquired).toBe(true);
+    } finally {
+      await stalledLeader.release();
+      await standbyLeader.release();
+    }
+  });
 });
