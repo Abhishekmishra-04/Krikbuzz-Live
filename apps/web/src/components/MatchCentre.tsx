@@ -626,11 +626,11 @@ export function MatchCentre() {
         {announcement}
       </div>
 
-      {/* Celebration moment toast for 4, 6, Wicket */}
+      {/* Celebration moment toast for 4, 6, Wicket (bottom-centered so it never covers the live score) */}
       {momentBanner && (
         <div
           key={momentBanner.seq}
-          className={`fixed top-20 left-1/2 -translate-x-1/2 z-40 rounded-full px-5 py-2 text-sm font-black tracking-wider uppercase shadow-2xl animate-moment-pop pointer-events-none ${
+          className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-40 whitespace-nowrap rounded-full px-5 py-2 text-sm font-black tracking-wider uppercase shadow-2xl animate-moment-pop pointer-events-none ${
             momentBanner.kind === "wicket"
               ? "bg-red-600 text-white shadow-red-900/60"
               : momentBanner.kind === "six"
@@ -880,14 +880,17 @@ export function MatchCentre() {
                     )}
                   </div>
 
-                  <div className="sm:col-span-3 sm:border-l sm:border-[#1d4436]/80 sm:pl-3 flex sm:flex-col justify-between sm:justify-center gap-0.5">
+                  <div className="sm:col-span-3 sm:border-l sm:border-[#1d4436]/80 sm:pl-3 flex flex-col justify-center gap-0.5">
                     {bowler && (
                       <>
-                        <span className="text-[10px] uppercase tracking-wider text-[#98b5a9]">
+                        <span className="hidden sm:block text-[10px] uppercase tracking-wider text-[#98b5a9]">
                           Bowling
                         </span>
                         <div className="flex items-center justify-between gap-2">
                           <span className="truncate font-semibold text-[#f2f7f4]">
+                            <span className="sm:hidden text-[10px] uppercase tracking-wider text-[#98b5a9] font-normal mr-1.5">
+                              Bowl
+                            </span>
                             {bowler.name}
                           </span>
                           <span className="font-mono text-[#c7dcd2] shrink-0">
