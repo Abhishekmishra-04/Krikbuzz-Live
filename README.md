@@ -155,8 +155,32 @@ See full Mermaid ER, system context, WS replay, and lock sequence diagrams in [d
 | Batched (10 balls/call, ~20s) | 3 | 4,320 | ~2.3M | **No** (43× over RPD) | **No** (8.6× over RPD) |
 | Paid Tier 1 Gemini Flash-Lite (batch=10) | 3 | 4,320 | ~1.8M in + ~0.5M out | — | **Yes** (low cost per day; verify live pricing in AI Studio) |
 
+### Original Problem Statement Requirements Matrix
+
+> Note: The original problem statement groups requirements by topic rather than `M1–M7` IDs. Below is the exact mapping matching the order in the original problem statement.
+
+| ID | Requirement (Original Problem Statement) | Status | Evidence |
+| --- | --- | --- | --- |
+| **M1** | **Auth** — `fan`/`admin`, argon2id, expiring Bearer tokens, signup never accepts `role`, admin seeded from env | **PASS** | `phase3.test.ts` (11/11), `audit-contract.mjs` (`400`/`401`/`403`/`200`/role stripped), Playwright auth on `localhost` & `127.0.0.1` |
+| **M2** | **Feed & scoring** — store before publish, unique monotonic `(match_id, seq)`, legal-ball overs, extras, strike rotation, 10 wickets, innings end, run rate, one pure scoring function | **PASS** | `scoring.test.ts` (13/13), `phase3.test.ts` (in-TX `seq`), `phase4.test.ts` (5/5) |
+| **M3** | **Simulator & loop trap** — `demo`, 1 ball / 2s looping forever, gap ≤ 3s across innings, advisory lock on direct conn + heartbeat, restart resume, `cycle`-keyed isolation | **PASS** | `phase3.test.ts` (drop + heartbeat timeout failover), `phase4.test.ts` (restart resume & rollover), live 5-min simulator run below |
+| **M4** | **Realtime & replay** — buffer→ordered replay (incl. commentary)→flush→live, serialize once, zero DB query/client, heartbeats, drop slow consumers, backoff+jitter+REST backfill | **PASS** | `phase4.test.ts` (215-ball replay + live-during-replay), `phase9-loadtest.test.ts` (50 clients + 20 reconnects: `live p50=2ms / p95=12ms / max=13ms`, 0 gaps/dupes) |
+| **M5** | **Predictions & leaderboard** — 1-based overs, lock on first ball (even wide/no-ball) with no race, 1/fan/over DB constraint, idempotent 10/3/0 incl. extras, voided overs, cross-cycle leaderboard | **PASS** | `phase3.test.ts` (dup + wide-1 races), `phase5.test.ts` (3/3 incl. voided overs, rollover, tie-breaker) |
+| **M6** | **Chat** — 5 msgs / 10s (`429`), AI moderation (`422`) incl. Hindi/Hinglish, local blocklist first + LLM short timeout + fallback log | **PASS** | `phase6.test.ts` (4/4), `audit-contract.mjs` (`422`/`429`), live Gemini Hinglish test, Playwright `422` UI test |
+| **M7** | **AI commentary, Ask & UX** — every ball batched async commentary (template only on failure), Ask whitelisted queries + verifier + refusals, mobile-first accessible UI | **PASS** | `phase7.test.ts` (3/3), live Gemini 6/6 commentary + Ask rephrase, Playwright `390×844` (`2/2`) |
+| **G1** | **Two instances with Redis pub/sub** | **UNTESTED** | `RedisEventBus` + Compose `api-2` built; `phase10.test.ts` Redis test **skipped** (`REDIS_URL` unset) |
+| **G2** | **Innings summary with 3 highlights** | **PASS** (both real Gemini & template verified) | `phase10.test.ts` + live 5-min run: 4/4 summaries saved & broadcast (`2 llm`, `2 template`) |
+| **Bonus 1** | **Offline PWA (last saved scorecard)** | **PASS** | Playwright offline `page.reload()` renders `10/1` + saved timestamp banner + auto-reconnects when back online |
+| **Bonus 2** | **Voice Ask** (Web Speech API) | **UNTESTED** (UI wired) | Disabled/tooltip fallback when browser lacks `SpeechRecognition`; live mic untested in headless Chromium |
+| **Bonus 3** | **In-tab wicket notifications** | **Not background push** (UI wired) | Uses `new Notification(...)` while the tab is **open** and permission is granted — does **not** use `PushManager`/VAPID/SW push, so it does **not** fire with the app closed. |
+
+- **5-minute live simulator + Gemini run (`scripts/run-5min-sim-check.mjs 300`, Neon `test`):**
+  - `146` balls committed across 2 full match cycles / 4 innings; `146/146` received over WebSocket (0 drops, 0 leadership losses)
+  - Commentary: **`135` `llm` (`93.1%`)**, **`10` `template` (`6.9%`, reason: `rate_limited`)**, `0` timeouts, `0` hallucinations (`1` final partial ball still queued at shutdown)
+  - Innings summaries: **`4/4` saved & broadcast** (`2` `llm` grounded by Gemini, `2` `template`)
+  - Bugs caught and fixed from the initial run: `MatchSimulator` now auto-reacquires leadership with backoff on transient socket/heartbeat drops (default `heartbeatTimeoutMs = 5000`); `CommentaryQueue` default timeout raised to `8000ms` (never delays the ball feed); `llm-client.ts` retries once on transient HTTP `503`.
+
 ### Untested / Pending External Sign-In
-- **Live cloud deployment & live-link load test:** `Dockerfile.api`, `Dockerfile.web`, `fly.toml` (Singapore `sin`, always-on), and `scripts/loadtest.ts` are ready. Run `fly deploy`, then `corepack pnpm exec tsx scripts/loadtest.ts --url wss://<your-host> --clients 50 --disconnect 20` after signing in.
-- **Real Redis two-instance test:** `RedisEventBus` is implemented behind `EventBus`, and Docker Compose defines `api` + `api-2` with `redis:7-alpine`, but `docker` and `REDIS_URL` are not configured locally yet, so the Redis test reports **skipped**.
-- **Live LLM API test (Gemini/Groq):** Client, timeouts, token bucket, and grounding verifier are tested with mocked LLM clients; run with a real `LLM_API_KEY` in `.env` to verify live model outputs.
-- **Playwright E2E UI test:** Not yet run against a live browser.
+- **Live cloud deployment & live-link load test:** `Dockerfile.api`, `Dockerfile.web`, `fly.toml` (Singapore `sin`, always-on), and `scripts/loadtest.ts` are ready. Waiting on Fly.io & Vercel sign-in.
+- **Real Redis two-instance test:** `RedisEventBus` is implemented behind `EventBus`, and Docker Compose defines `api` + `api-2` with `redis:7-alpine`, but `docker` and `REDIS_URL` are not configured locally yet — test cleanly reports **skipped**.
+- **Wicket background Web Push:** Current implementation uses in-tab `Notification` API only (does not fire when tab/app is closed). True closed-app push would require VAPID keys + `push_subscriptions` DB table + service-worker `push` handler.

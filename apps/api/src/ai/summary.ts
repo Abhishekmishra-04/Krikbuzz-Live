@@ -134,13 +134,17 @@ export async function generateInningsSummary(
           parsed.highlights.length === 3 &&
           parsed.highlights.every((h) => typeof h === "string")
         ) {
-          const allText = `${parsed.summary} ${parsed.highlights.join(" ")}`;
-          const check = verifyGroundedText({
-            candidate: allText,
-            allowedNumbers: base.allowedNumbers,
-            allowedNames: base.allowedNames,
-          });
-          if (check.ok) {
+          // Verify summary and each highlight independently so highlight openers aren't misread as mid-sentence proper nouns
+          const itemsToCheck = [parsed.summary, ...(parsed.highlights as string[])];
+          const allOk = itemsToCheck.every(
+            (candidate) =>
+              verifyGroundedText({
+                candidate,
+                allowedNumbers: base.allowedNumbers,
+                allowedNames: base.allowedNames,
+              }).ok,
+          );
+          if (allOk) {
             return {
               cycle: base.cycle,
               innings: base.innings,

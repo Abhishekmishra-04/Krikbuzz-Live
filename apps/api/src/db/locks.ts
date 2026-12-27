@@ -78,7 +78,7 @@ export class LeaderLock {
   ) {
     this.key = advisoryLockKey(SIM_LEADER_LOCK_NS, matchId);
     this.heartbeatIntervalMs = options?.heartbeatIntervalMs ?? 5_000;
-    this.heartbeatTimeoutMs = options?.heartbeatTimeoutMs ?? 2_500;
+    this.heartbeatTimeoutMs = options?.heartbeatTimeoutMs ?? 5_000;
     this.heartbeatProbe =
       options?.heartbeatProbe ??
       (async (c: pg.Client) => {

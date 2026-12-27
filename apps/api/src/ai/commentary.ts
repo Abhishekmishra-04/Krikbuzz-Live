@@ -288,7 +288,7 @@ export class CommentaryQueue {
     this.batchSize = Math.max(1, opts.batchSize ?? 5);
     this.batchWaitMs = Math.max(50, opts.batchWaitMs ?? 6_000);
     this.maxPending = opts.maxPending ?? 60;
-    this.timeoutMs = opts.timeoutMs ?? 4_500;
+    this.timeoutMs = opts.timeoutMs ?? 8_000;
   }
 
   get pendingCount(): number {

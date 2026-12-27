@@ -36,8 +36,11 @@ export class MatchSimulator {
   private readonly tickMs: number;
   private readonly retainCompletedCycles: number;
   private timer: NodeJS.Timeout | null = null;
+  private reacquireTimer: NodeJS.Timeout | null = null;
   private running = false;
+  private explicitlyStopped = false;
   private ticking = false;
+  private reacquireAttempt = 0;
   private lastPruneAt = 0;
 
   constructor(private readonly opts: MatchSimulatorOptions) {
@@ -53,6 +56,10 @@ export class MatchSimulator {
           matchId: this.opts.matchId,
           reason,
         });
+        // Automatically retry acquiring leadership unless stop() was called explicitly
+        if (!this.explicitlyStopped) {
+          this.scheduleReacquire();
+        }
       },
       opts.leaderLockOptions,
     );
@@ -73,8 +80,39 @@ export class MatchSimulator {
     }
   }
 
+  private clearReacquireTimer(): void {
+    if (this.reacquireTimer) {
+      clearTimeout(this.reacquireTimer);
+      this.reacquireTimer = null;
+    }
+  }
+
+  private scheduleReacquire(): void {
+    if (this.explicitlyStopped || this.reacquireTimer) return;
+    const delay = Math.min(10_000, 2_000 * 2 ** this.reacquireAttempt);
+    this.reacquireAttempt += 1;
+    this.reacquireTimer = setTimeout(() => {
+      this.reacquireTimer = null;
+      if (this.explicitlyStopped || this.isRunning) return;
+      this.start()
+        .then((ok) => {
+          if (!ok && !this.explicitlyStopped) {
+            this.scheduleReacquire();
+          }
+        })
+        .catch(() => {
+          if (!this.explicitlyStopped) {
+            this.scheduleReacquire();
+          }
+        });
+    }, delay);
+    this.reacquireTimer.unref?.();
+  }
+
   async start(): Promise<boolean> {
     if (this.isRunning) return true;
+    this.explicitlyStopped = false;
+    this.clearReacquireTimer();
     const acquired = await this.leaderLock.tryAcquire();
     if (!acquired) {
       this.opts.onLog?.("simulator_standby", { matchId: this.opts.matchId });
@@ -82,6 +120,7 @@ export class MatchSimulator {
     }
 
     this.running = true;
+    this.reacquireAttempt = 0;
     // Align first tick cleanly on restart to avoid double-tick or > 3s gaps
     const match = await getMatchRow(this.opts.pool, this.opts.matchId);
     const elapsed = match?.last_ball_at ? Date.now() - match.last_ball_at.getTime() : this.tickMs;
@@ -96,8 +135,10 @@ export class MatchSimulator {
   }
 
   async stop(): Promise<void> {
+    this.explicitlyStopped = true;
     this.running = false;
     this.clearTimer();
+    this.clearReacquireTimer();
     await this.leaderLock.release();
     this.opts.onLog?.("simulator_stopped", { matchId: this.opts.matchId });
   }

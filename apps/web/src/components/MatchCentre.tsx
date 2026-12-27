@@ -643,12 +643,12 @@ export function MatchCentre() {
                 }
                 title={
                   wicketAlerts === "on"
-                    ? "Wicket alerts ON (click to mute)"
+                    ? "Wicket tab notifications ON (click to mute — works while tab is open)"
                     : wicketAlerts === "blocked"
                       ? "Notifications blocked in browser settings"
                       : wicketAlerts === "unsupported"
                         ? "Browser does not support notifications"
-                        : "Enable wicket push alerts"
+                        : "Enable in-tab wicket notifications (while tab is open)"
                 }
                 className={`rounded-full border p-1.5 transition-colors disabled:opacity-40 ${
                   wicketAlerts === "on"
