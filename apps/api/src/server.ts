@@ -1,4 +1,4 @@
-import { CommentaryQueue } from "./ai/commentary.js";
+import { backfillMissingCommentaries, CommentaryQueue } from "./ai/commentary.js";
 import { createLlmClient } from "./ai/llm-client.js";
 import { maybePublishInningsSummary } from "./ai/summary.js";
 import { loadConfig } from "./config.js";
@@ -91,13 +91,28 @@ async function main() {
   wsHub = new WsHub({ pool, eventBus });
   wsHub.attach(app.server);
 
+  // Heal any balls that missed commentary during an earlier abrupt stop/restart
+  try {
+    const backfilled = await backfillMissingCommentaries(pool, "demo");
+    if (backfilled > 0) {
+      console.log(JSON.stringify({ event: "commentary_startup_backfill", matchId: "demo", count: backfilled }));
+    }
+  } catch (err) {
+    console.warn(
+      JSON.stringify({
+        event: "commentary_startup_backfill_error",
+        error: err instanceof Error ? err.message : String(err),
+      }),
+    );
+  }
+
   if (cfg.SIMULATOR_ENABLED) {
     await simulator.start();
   }
 
   const close = async () => {
-    commentaryQueue.close();
     await simulator.stop();
+    await commentaryQueue.close();
     await wsHub?.close();
     await app.close();
     await eventBus.close();

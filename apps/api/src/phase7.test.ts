@@ -4,6 +4,7 @@ import { buildApp } from "./app.js";
 import { answerMatchQuestion } from "./ai/ask.js";
 import {
   CommentaryQueue,
+  backfillMissingCommentaries,
   buildTemplateCommentary,
   generateBatchedGroundedCommentary,
   generateGroundedCommentary,
@@ -241,7 +242,7 @@ describe.skipIf(!hasTestDb)("Phase 7 Neon commentary & Ask tests (hallucination 
         source: "template",
       });
     } finally {
-      queue.close();
+      await queue.close();
       await unsub();
     }
   });
@@ -356,5 +357,123 @@ describe.skipIf(!hasTestDb)("Phase 7 Neon commentary & Ask tests (hallucination 
     expect(verified.source).toBe("template");
     expect(verified.answer).toContain("10 runs");
     expect(verified.answer).not.toContain("42");
+  });
+
+  it("never leaves a ball without commentary: flushes on close, schedules partial trailing batches, and backfills missing rows on startup", async () => {
+    const b1 = await commitBall(pool, "demo", {
+      cycle: 1,
+      innings: 1,
+      overNumber: 1,
+      deliveryIndex: 4,
+      batterId: "mum-2",
+      nonStrikerId: "mum-3",
+      bowlerId: "blr-11",
+      batRuns: 0,
+      extraType: "none",
+      extraRuns: 0,
+      isWicket: true,
+      wicketKind: "run_out",
+      dismissedBatterId: "mum-3",
+      fielderName: "Adithya Bhat",
+      shotNote: "wicket_run_out",
+    });
+    const b2 = await commitBall(pool, "demo", {
+      cycle: 1,
+      innings: 1,
+      overNumber: 1,
+      deliveryIndex: 5,
+      batterId: "mum-2",
+      nonStrikerId: "mum-4",
+      bowlerId: "blr-11",
+      batRuns: 0,
+      extraType: "none",
+      extraRuns: 0,
+      isWicket: false,
+      wicketKind: null,
+      dismissedBatterId: null,
+      fielderName: null,
+      shotNote: "beaten_outside_off",
+    });
+
+    // 1. close() flushes queued balls (never discards them!) as template commentary
+    const neverCalledLlm: LlmClient = {
+      enabled: true,
+      provider: "gemini",
+      async generate() {
+        throw new Error("Should not call LLM during shutdown flush");
+      },
+    };
+    const shutdownQueue = new CommentaryQueue({
+      pool,
+      eventBus: bus,
+      llm: neverCalledLlm,
+      batchSize: 5,
+      batchWaitMs: 60_000,
+    });
+    shutdownQueue.enqueue(b1.ballEvent);
+    await shutdownQueue.close();
+
+    const shutdownRow = await pool.query<{ text: string; source: string; fallback_reason: string }>(
+      "SELECT text, source, fallback_reason FROM commentaries WHERE match_id = 'demo' AND seq = $1",
+      [b1.ballEvent.seq],
+    );
+    expect(shutdownRow.rows[0]?.source).toBe("template");
+    expect(shutdownRow.rows[0]?.fallback_reason).toBe("shutdown_flush");
+    expect(shutdownRow.rows[0]?.text).toMatch(/run out/i);
+
+    // 2. Partial trailing batch (< batchSize) drains automatically via batchWaitMs even after a prior drain
+    const partialLlm: LlmClient = {
+      enabled: true,
+      provider: "gemini",
+      async generate() {
+        return {
+          ok: true,
+          text: JSON.stringify({
+            lines: [
+              {
+                seq: b2.ballEvent.seq,
+                text: "Kabir Joshi is beaten outside off by Adithya Bhat for a dot ball.",
+              },
+            ],
+          }),
+        };
+      },
+    };
+    const partialQueue = new CommentaryQueue({
+      pool,
+      eventBus: bus,
+      llm: partialLlm,
+      batchSize: 5,
+      batchWaitMs: 80,
+    });
+    try {
+      partialQueue.enqueue(b2.ballEvent);
+      await new Promise((r) => setTimeout(r, 350));
+      const partialRow = await pool.query<{ text: string; source: string }>(
+        "SELECT text, source FROM commentaries WHERE match_id = 'demo' AND seq = $1",
+        [b2.ballEvent.seq],
+      );
+      expect(partialRow.rows[0]?.source).toBe("llm");
+      expect(partialRow.rows[0]?.text).toMatch(/dot ball/i);
+    } finally {
+      await partialQueue.close();
+    }
+
+    // 3. Startup backfill heals any previously committed ball missing a commentary row (incl. earlier balls in test DB)
+    await pool.query("DELETE FROM commentaries WHERE match_id = 'demo' AND seq = $1", [
+      b2.ballEvent.seq,
+    ]);
+    const inserted = await backfillMissingCommentaries(pool, "demo");
+    expect(inserted).toBeGreaterThanOrEqual(1);
+    const backfilledRow = await pool.query<{ text: string; source: string; fallback_reason: string }>(
+      "SELECT text, source, fallback_reason FROM commentaries WHERE match_id = 'demo' AND seq = $1",
+      [b2.ballEvent.seq],
+    );
+    expect(backfilledRow.rows[0]?.source).toBe("template");
+    expect(backfilledRow.rows[0]?.fallback_reason).toBe("startup_backfill");
+    expect(backfilledRow.rows[0]?.text).toMatch(/Dot ball/i);
+
+    // Idempotent second run inserts 0
+    expect(await backfillMissingCommentaries(pool, "demo")).toBe(0);
   });
 });

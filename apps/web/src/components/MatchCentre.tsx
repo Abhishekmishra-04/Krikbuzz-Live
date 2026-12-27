@@ -63,6 +63,47 @@ const QUICK_ASK_CHIPS = [
   "Who will win?",
 ];
 
+function formatWicketLabel(kind: string | null): string {
+  switch (kind) {
+    case "run_out":
+      return "Run out";
+    case "hit_wicket":
+      return "Hit wicket";
+    case "caught":
+      return "Caught";
+    case "stumped":
+      return "Stumped";
+    case "bowled":
+      return "Bowled";
+    case "lbw":
+      return "LBW";
+    default:
+      return "Wicket";
+  }
+}
+
+function formatFallbackCommentary(ball: FeedBall): string {
+  if (ball.isWicket) {
+    return `${formatWicketLabel(ball.wicketKind)}!`;
+  }
+  if (ball.extraType === "wide") {
+    return `${ball.extraRuns} wide${ball.extraRuns === 1 ? "" : "s"}`;
+  }
+  if (ball.extraType === "no_ball") {
+    return ball.batRuns > 0 ? `No-ball, ${ball.batRuns} run${ball.batRuns === 1 ? "" : "s"} off the bat` : "No-ball";
+  }
+  if (ball.extraType === "bye") {
+    return `${ball.extraRuns} bye${ball.extraRuns === 1 ? "" : "s"}`;
+  }
+  if (ball.extraType === "leg_bye") {
+    return `${ball.extraRuns} leg bye${ball.extraRuns === 1 ? "" : "s"}`;
+  }
+  if (ball.batRuns === 6) return "SIX! Into the stands.";
+  if (ball.batRuns === 4) return "FOUR! Racing to the boundary.";
+  if (ball.batRuns === 0) return "Dot ball";
+  return `${ball.batRuns} run${ball.batRuns === 1 ? "" : "s"}`;
+}
+
 function tokenBadgeClasses(ball: FeedBall): string {
   if (ball.isWicket) {
     return "bg-red-500/20 text-red-300 border-red-400/50 ring-1 ring-red-500/30";
@@ -685,107 +726,203 @@ export function MatchCentre() {
             </div>
           </div>
 
-          {/* Main Scoreboard Strip */}
+          {/* Main Match Card (Cricbuzz-inspired, original Krikbuzz Live design) */}
           {loading ? (
-            <div className="mt-2.5 h-16 animate-pulse rounded-xl bg-[#0b1f18] border border-[#1d4436]" />
+            <div className="mt-2.5 h-28 animate-pulse rounded-xl bg-[#0b1f18] border border-[#1d4436]" />
           ) : activeInnings && scoreboard ? (
-            <div className="mt-2.5 rounded-xl border border-[#1d4436] bg-gradient-to-r from-[#0b1f18] via-[#0e261d] to-[#0b1f18] px-3 py-2.5">
-              <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-1">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold uppercase tracking-wider text-[#f5b942]">
-                      {activeInnings.battingTeamShort}
-                    </span>
-                    <span className="text-[11px] text-[#98b5a9]">
-                      Inn {activeInnings.innings} · Cycle {scoreboard.cycle}
-                    </span>
-                    {scoreboard.resultText && (
-                      <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
-                        {scoreboard.resultText}
+            <div className="mt-2.5 rounded-xl border border-[#1d4436] bg-gradient-to-br from-[#0d241c] via-[#0a1d16] to-[#081712] overflow-hidden shadow-lg shadow-black/25">
+              {/* Top match meta bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-[#06130f]/80 px-3 py-1.5 border-b border-[#1d4436]/80">
+                <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-[#f5b942]">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                  DEMO MATCH · Simulated · {scoreboard.oversPerInnings} overs a side
+                </span>
+                <span className="text-[10px] font-medium text-[#98b5a9]">
+                  {activeInnings.innings === 1 ? "1st Innings" : "2nd Innings"}
+                </span>
+              </div>
+
+              <div className="px-3 py-2.5">
+                {/* Both teams and scores */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5">
+                  {(() => {
+                    const inn1 = scoreboard.innings1;
+                    const inn2 = scoreboard.innings2;
+                    const teamABatting =
+                      scoreboard.status === "live" && scoreboard.currentInnings === 1;
+                    const teamBBatting =
+                      scoreboard.status === "live" && scoreboard.currentInnings === 2;
+                    const rows = [
+                      {
+                        short: inn1.battingTeamShort,
+                        name: inn1.battingTeamName,
+                        batting: teamABatting,
+                        score: `${inn1.runs}/${inn1.wickets}`,
+                        overs: `(${inn1.overs} ov)`,
+                        started: true,
+                      },
+                      {
+                        short: inn2?.battingTeamShort ?? inn1.bowlingTeamShort,
+                        name: inn2?.battingTeamName ?? inn1.bowlingTeamName,
+                        batting: teamBBatting,
+                        score: inn2 ? `${inn2.runs}/${inn2.wickets}` : "Yet to bat",
+                        overs: inn2 ? `(${inn2.overs} ov)` : "",
+                        started: Boolean(inn2),
+                      },
+                    ];
+                    return rows.map((team) => (
+                      <div
+                        key={team.short}
+                        className="flex items-center justify-between gap-2 tabular-nums"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`inline-flex h-6 w-10 shrink-0 items-center justify-center rounded-md text-[10px] font-black tracking-wide ${
+                              team.batting
+                                ? "bg-[#f5b942] text-[#06130f]"
+                                : "bg-[#143328] text-[#c7dcd2]"
+                            }`}
+                          >
+                            {team.short}
+                          </span>
+                          <span
+                            className={`text-xs sm:text-sm truncate ${
+                              team.batting ? "font-bold text-white" : "font-medium text-[#c7dcd2]"
+                            }`}
+                          >
+                            {team.name}
+                          </span>
+                          {team.batting && (
+                            <span className="shrink-0 rounded-full bg-emerald-500/20 border border-emerald-400/40 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-emerald-300">
+                              Batting
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-baseline gap-1.5 shrink-0">
+                          <span
+                            className={`${
+                              team.started
+                                ? team.batting
+                                  ? "text-lg sm:text-xl font-black text-white"
+                                  : "text-sm font-bold text-[#c7dcd2]"
+                                : "text-xs text-[#98b5a9]"
+                            }`}
+                          >
+                            {team.score}
+                          </span>
+                          {team.overs && (
+                            <span className="text-[11px] font-mono text-[#98b5a9]">
+                              {team.overs}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    ));
+                  })()}
+                </div>
+
+                {/* Result / Target / Run Rate line */}
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] tabular-nums">
+                  <div className="font-semibold text-emerald-300">
+                    {scoreboard.resultText ? (
+                      <span>{scoreboard.resultText}</span>
+                    ) : activeInnings.target !== null ? (
+                      <span>
+                        Target {activeInnings.target} · Need{" "}
+                        {Math.max(0, activeInnings.target - activeInnings.runs)} off{" "}
+                        {Math.max(0, scoreboard.oversPerInnings * 6 - activeInnings.legalBalls)} ball
+                        {Math.max(0, scoreboard.oversPerInnings * 6 - activeInnings.legalBalls) === 1
+                          ? ""
+                          : "s"}
+                      </span>
+                    ) : (
+                      <span className="text-[#c7dcd2]">
+                        {activeInnings.battingTeamName} chose to bat · {scoreboard.oversPerInnings} overs
                       </span>
                     )}
                   </div>
-                  <div className="flex items-baseline gap-2 mt-0.5 tabular-nums">
-                    <span className="text-2xl sm:text-3xl font-black tracking-tight text-white">
-                      {activeInnings.runs}/{activeInnings.wickets}
+                  <div className="text-[#98b5a9] font-medium">
+                    CRR{" "}
+                    <span className="font-mono font-bold text-[#f5b942]">
+                      {activeInnings.runRate.toFixed(2)}
                     </span>
-                    <span className="text-sm font-mono text-[#98b5a9]">
-                      ({activeInnings.overs} / {scoreboard.oversPerInnings}.0)
-                    </span>
-                  </div>
-                </div>
-
-                <div className="text-right tabular-nums text-xs">
-                  <div className="text-[#f2f7f4] font-semibold">
-                    CRR <span className="font-mono text-[#f5b942]">{activeInnings.runRate.toFixed(2)}</span>
                     {activeInnings.requiredRunRate !== null && (
                       <span className="ml-2">
                         RRR{" "}
-                        <span className="font-mono text-emerald-300">
+                        <span className="font-mono font-bold text-emerald-300">
                           {activeInnings.requiredRunRate.toFixed(2)}
                         </span>
                       </span>
                     )}
                   </div>
-                  {activeInnings.target !== null && (
-                    <div className="text-[11px] text-[#98b5a9]">
-                      Target {activeInnings.target} · Need{" "}
-                      {Math.max(0, activeInnings.target - activeInnings.runs)}
+                </div>
+
+                {/* Current batters + bowler + this over */}
+                <div className="mt-2 pt-2 border-t border-[#1d4436]/80 grid grid-cols-1 sm:grid-cols-12 gap-2 text-[11px] tabular-nums">
+                  <div className="sm:col-span-5 space-y-0.5">
+                    {striker && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-semibold text-white">
+                          {striker.name} <span className="text-[#f5b942]">*</span>
+                        </span>
+                        <span className="font-mono text-[#f2f7f4] shrink-0">
+                          <strong className="text-[#f5b942]">{striker.runs}</strong> ({striker.ballsFaced}b)
+                        </span>
+                      </div>
+                    )}
+                    {nonStriker && (
+                      <div className="flex items-center justify-between gap-2 text-[#c7dcd2]">
+                        <span className="truncate">{nonStriker.name}</span>
+                        <span className="font-mono shrink-0">
+                          {nonStriker.runs} ({nonStriker.ballsFaced}b)
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="sm:col-span-3 sm:border-l sm:border-[#1d4436]/80 sm:pl-3 flex sm:flex-col justify-between sm:justify-center gap-0.5">
+                    {bowler && (
+                      <>
+                        <span className="text-[10px] uppercase tracking-wider text-[#98b5a9]">
+                          Bowling
+                        </span>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate font-semibold text-[#f2f7f4]">
+                            {bowler.name}
+                          </span>
+                          <span className="font-mono text-[#c7dcd2] shrink-0">
+                            {bowler.wickets}-{bowler.runsConceded} ({bowler.overs})
+                          </span>
+                        </div>
+                      </>
+                    )}
+                  </div>
+
+                  {currentOverDeliveries.length > 0 && (
+                    <div
+                      className="sm:col-span-4 flex items-center sm:justify-end flex-wrap gap-1"
+                      aria-label="This over"
+                    >
+                      <span className="text-[10px] uppercase text-[#98b5a9] mr-1">This over</span>
+                      {currentOverDeliveries.map((tok, i) => (
+                        <span
+                          key={i}
+                          className={`inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1 font-mono text-[10px] font-bold border ${
+                            tok.includes("W")
+                              ? "border-red-400/60 bg-red-500/20 text-red-300"
+                              : tok === "6"
+                                ? "border-emerald-400/60 bg-emerald-500/20 text-emerald-300"
+                                : tok === "4"
+                                  ? "border-amber-400/60 bg-amber-400/20 text-amber-200"
+                                  : "border-[#1d4436] bg-[#06130f] text-[#98b5a9]"
+                          }`}
+                        >
+                          {tok === "0" ? "•" : tok}
+                        </span>
+                      ))}
                     </div>
                   )}
                 </div>
-              </div>
-
-              {/* Crease snapshot + current over strip */}
-              <div className="mt-2 pt-2 border-t border-[#1d4436]/80 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 tabular-nums">
-                  {striker && (
-                    <span>
-                      <strong className="text-white">{striker.shortName}*</strong>{" "}
-                      <span className="font-mono text-[#f5b942]">
-                        {striker.runs}({striker.ballsFaced})
-                      </span>
-                    </span>
-                  )}
-                  {nonStriker && (
-                    <span className="text-[#98b5a9]">
-                      {nonStriker.shortName}{" "}
-                      <span className="font-mono">
-                        {nonStriker.runs}({nonStriker.ballsFaced})
-                      </span>
-                    </span>
-                  )}
-                  {bowler && (
-                    <span className="text-[#98b5a9]">
-                      · {bowler.shortName}{" "}
-                      <span className="font-mono text-[#f2f7f4]">
-                        {bowler.wickets}/{bowler.runsConceded} ({bowler.overs})
-                      </span>
-                    </span>
-                  )}
-                </div>
-
-                {currentOverDeliveries.length > 0 && (
-                  <div className="flex items-center gap-1" aria-label="This over">
-                    <span className="text-[10px] uppercase text-[#98b5a9] mr-1">Over</span>
-                    {currentOverDeliveries.map((tok, i) => (
-                      <span
-                        key={i}
-                        className={`inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1 font-mono text-[10px] font-bold border ${
-                          tok.includes("W")
-                            ? "border-red-400/60 bg-red-500/20 text-red-300"
-                            : tok === "6"
-                              ? "border-emerald-400/60 bg-emerald-500/20 text-emerald-300"
-                              : tok === "4"
-                                ? "border-amber-400/60 bg-amber-400/20 text-amber-200"
-                                : "border-[#1d4436] bg-[#06130f] text-[#98b5a9]"
-                        }`}
-                      >
-                        {tok}
-                      </span>
-                    ))}
-                  </div>
-                )}
               </div>
             </div>
           ) : null}
@@ -866,7 +1003,7 @@ export function MatchCentre() {
           <section className="mb-4 rounded-xl border border-[#f5b942]/40 bg-[#0e261d] p-3">
             <div className="flex items-center gap-1.5 text-xs font-bold text-[#f5b942]">
               <Sparkles className="h-3.5 w-3.5" />
-              Innings {summaries[0]!.innings} Summary (Cycle {summaries[0]!.cycle})
+              Innings {summaries[0]!.innings} Summary
             </div>
             <p className="mt-1 text-xs text-[#f2f7f4]">{summaries[0]!.summary}</p>
             <ul className="mt-1.5 space-y-0.5 text-[11px] text-[#98b5a9] list-disc list-inside">
@@ -888,8 +1025,8 @@ export function MatchCentre() {
                 <h2 className="text-xs font-bold uppercase tracking-wider text-[#f5b942]">
                   Ball-by-Ball Feed
                 </h2>
-                <span className="text-[11px] font-mono text-[#98b5a9]">
-                  {balls.length > 0 ? `Latest seq #${balls[0]!.seq}` : "Waiting"}
+                <span className="text-[11px] font-medium text-[#98b5a9]">
+                  {balls.length > 0 ? `${balls.length} recent balls` : "Waiting"}
                 </span>
               </div>
 
@@ -915,8 +1052,9 @@ export function MatchCentre() {
                         <div className="flex flex-col items-center shrink-0 w-11">
                           <span
                             className={`inline-flex h-8 min-w-8 items-center justify-center rounded-full border px-1.5 font-mono text-xs font-black ${tokenBadgeClasses(ball)}`}
+                            aria-label={ball.batRuns === 0 && ball.extraType === "none" && !ball.isWicket ? "Dot ball" : undefined}
                           >
-                            {ball.token}
+                            {ball.batRuns === 0 && ball.extraType === "none" && !ball.isWicket ? "•" : ball.token}
                           </span>
                           <span className="mt-1 font-mono text-[10px] text-[#98b5a9]">
                             {Math.max(0, ball.over - 1)}.{ball.legalBallInOver}
@@ -928,15 +1066,9 @@ export function MatchCentre() {
                               {ball.bowler?.name ?? playerNameById.get(ball.bowlerId ?? "") ?? ball.bowlerId} to{" "}
                               {ball.batter?.name ?? playerNameById.get(ball.batterId ?? "") ?? ball.batterId}
                             </span>
-                            <span className="font-mono text-[10px] text-[#98b5a9] shrink-0">
-                              #{ball.seq}
-                            </span>
                           </div>
                           <p className="mt-0.5 text-xs text-[#c7dcd2] leading-relaxed">
-                            {comm?.text ??
-                              (ball.isWicket
-                                ? `WICKET (${ball.wicketKind ?? "out"})`
-                                : `${ball.totalRuns} run${ball.totalRuns === 1 ? "" : "s"}`)}
+                            {comm?.text ?? formatFallbackCommentary(ball)}
                           </p>
                           {comm && (
                             <span className="mt-1 inline-block text-[10px] text-[#98b5a9]/80">
@@ -1084,11 +1216,11 @@ export function MatchCentre() {
                         </span>
                         <span className="truncate font-semibold">{row.userName}</span>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0 font-mono">
+                      <div className="flex items-center gap-2 shrink-0">
                         <span className="text-[10px] text-[#98b5a9]">
-                          {row.exactHits}E/{row.adjacentHits}A
+                          {row.exactHits} exact, {row.adjacentHits} close
                         </span>
-                        <span className="font-bold text-emerald-300">{row.points} pts</span>
+                        <span className="font-mono font-bold text-emerald-300">{row.points} pts</span>
                       </div>
                     </li>
                   ))}

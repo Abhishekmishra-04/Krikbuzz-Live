@@ -1,6 +1,12 @@
-import type { BallWsMessage, CommentaryWsMessage } from "@krikbuzz/shared";
+import {
+  type BallWsMessage,
+  type CommentaryWsMessage,
+  computeScorecard,
+  formatBallToken,
+} from "@krikbuzz/shared";
 import type pg from "pg";
 import { type EventBus, matchEventsChannel } from "../bus/types.js";
+import { getCycleBalls, getMatchRow, rowToBallRecord, type StoredBallRow } from "../db/queries.js";
 import { verifyGroundedText } from "./grounding.js";
 import type { LlmClient } from "./llm-client.js";
 
@@ -279,6 +285,7 @@ export interface CommentaryQueueOptions {
 export class CommentaryQueue {
   private readonly queue: BallWsMessage[] = [];
   private processing = false;
+  private drainPromise: Promise<void> | null = null;
   private flushTimer: NodeJS.Timeout | null = null;
   private readonly batchSize: number;
   private readonly batchWaitMs: number;
@@ -304,6 +311,25 @@ export class CommentaryQueue {
     }
   }
 
+  private scheduleFlush(): void {
+    if (this.closed || this.processing || this.flushTimer || this.queue.length === 0) return;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null;
+      if (!this.processing && !this.closed && this.queue.length > 0) {
+        this.startDrain();
+      }
+    }, this.batchWaitMs);
+    this.flushTimer.unref?.();
+  }
+
+  private startDrain(): void {
+    if (this.processing) return;
+    const p = this.drain().finally(() => {
+      if (this.drainPromise === p) this.drainPromise = null;
+    });
+    this.drainPromise = p;
+  }
+
   enqueue(ball: BallWsMessage): void {
     if (this.closed) return;
     if (this.queue.length >= this.maxPending) {
@@ -322,21 +348,11 @@ export class CommentaryQueue {
     const clientsConnected = this.opts.hasConnectedClients ? this.opts.hasConnectedClients() : true;
     if (!this.opts.llm.enabled || !clientsConnected || this.queue.length >= this.batchSize) {
       this.clearFlushTimer();
-      if (!this.processing) {
-        void this.drain();
-      }
+      this.startDrain();
       return;
     }
 
-    if (!this.flushTimer && !this.processing) {
-      this.flushTimer = setTimeout(() => {
-        this.flushTimer = null;
-        if (!this.processing && this.queue.length > 0) {
-          void this.drain();
-        }
-      }, this.batchWaitMs);
-      this.flushTimer.unref?.();
-    }
+    this.scheduleFlush();
   }
 
   private async drain(): Promise<void> {
@@ -382,8 +398,12 @@ export class CommentaryQueue {
       });
     } finally {
       this.processing = false;
-      if (this.queue.length >= this.batchSize && !this.closed) {
-        void this.drain();
+      if (!this.closed && this.queue.length > 0) {
+        if (this.queue.length >= this.batchSize) {
+          this.startDrain();
+        } else {
+          this.scheduleFlush();
+        }
       }
     }
   }
@@ -427,7 +447,7 @@ export class CommentaryQueue {
   async flushForTest(timeoutMs = 5_000): Promise<void> {
     this.clearFlushTimer();
     if (!this.processing && this.queue.length > 0) {
-      void this.drain();
+      this.startDrain();
     }
     const deadline = Date.now() + timeoutMs;
     while ((this.processing || this.queue.length > 0) && Date.now() < deadline) {
@@ -435,9 +455,136 @@ export class CommentaryQueue {
     }
   }
 
-  close(): void {
+  /**
+   * Flushes any queued balls as grounded template commentary before shutdown so
+   * restarts/deploys never leave deliveries permanently missing a commentary row.
+   */
+  async close(flushTimeoutMs = 3_000): Promise<void> {
+    if (this.closed) return;
     this.closed = true;
     this.clearFlushTimer();
-    this.queue.length = 0;
+
+    const remaining = this.queue.splice(0, this.queue.length);
+    const flushWork = (async () => {
+      await Promise.all(
+        remaining.map((ball) =>
+          this.persistAndPublish(
+            ball,
+            buildTemplateCommentary(ball),
+            "template",
+            "shutdown_flush",
+          ),
+        ),
+      );
+      if (this.drainPromise) {
+        await this.drainPromise;
+      }
+    })();
+
+    await Promise.race([
+      flushWork,
+      new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, flushTimeoutMs);
+        t.unref?.();
+      }),
+    ]);
   }
+}
+
+/**
+ * Idempotently backfills deterministic template commentary for any stored deliveries
+ * that lack a row in `commentaries` (for example after an abrupt process crash or deploy).
+ */
+export async function backfillMissingCommentaries(
+  pool: pg.Pool,
+  matchId: string,
+  limit = 200,
+): Promise<number> {
+  const missingRes = await pool.query<StoredBallRow>(
+    `SELECT b.*
+     FROM balls b
+     LEFT JOIN commentaries c ON c.match_id = b.match_id AND c.seq = b.seq
+     WHERE b.match_id = $1 AND c.seq IS NULL
+     ORDER BY b.seq ASC
+     LIMIT $2`,
+    [matchId, limit],
+  );
+  if (missingRes.rows.length === 0) return 0;
+
+  const matchRow = await getMatchRow(pool, matchId);
+  if (!matchRow) return 0;
+
+  const playerMap = new Map<string, string>();
+  for (const p of [...matchRow.config_json.teamA.players, ...matchRow.config_json.teamB.players]) {
+    playerMap.set(p.id, p.name);
+  }
+
+  // Group missing balls by cycle so we load each cycle's history at most once
+  const byCycle = new Map<number, StoredBallRow[]>();
+  for (const row of missingRes.rows) {
+    const list = byCycle.get(row.cycle) ?? [];
+    list.push(row);
+    byCycle.set(row.cycle, list);
+  }
+
+  let inserted = 0;
+  for (const [cycle, rows] of byCycle.entries()) {
+    const cycleRows = await getCycleBalls(pool, matchId, cycle);
+    const records = cycleRows.map(rowToBallRecord);
+    for (const row of rows) {
+      const upToSeq = records.filter((r) => r.seq <= row.seq);
+      const scoreboard = computeScorecard(upToSeq, matchRow.config_json, cycle);
+      const ballMsg: BallWsMessage = {
+        type: "ball",
+        matchId,
+        seq: row.seq,
+        cycle: row.cycle,
+        innings: row.innings,
+        over: row.over_number,
+        deliveryIndex: row.delivery_index,
+        legalBallInOver: row.legal_ball_number,
+        batter: { id: row.batter_id, name: playerMap.get(row.batter_id) ?? row.batter_id },
+        nonStriker: {
+          id: row.non_striker_id,
+          name: playerMap.get(row.non_striker_id) ?? row.non_striker_id,
+        },
+        bowler: { id: row.bowler_id, name: playerMap.get(row.bowler_id) ?? row.bowler_id },
+        batRuns: row.bat_runs,
+        extraType: row.extra_type,
+        extraRuns: row.extra_runs,
+        totalRuns: row.total_runs,
+        isLegal: row.is_legal,
+        isWicket: row.is_wicket,
+        wicketKind: row.wicket_kind,
+        dismissedBatter: row.dismissed_batter_id
+          ? {
+              id: row.dismissed_batter_id,
+              name: playerMap.get(row.dismissed_batter_id) ?? row.dismissed_batter_id,
+            }
+          : null,
+        fielderName: row.fielder_name,
+        shotNote: row.shot_note,
+        token: formatBallToken({
+          batRuns: row.bat_runs,
+          extraType: row.extra_type,
+          extraRuns: row.extra_runs,
+          isWicket: row.is_wicket,
+        }),
+        scoreboard,
+        openCycle: matchRow.open_cycle,
+        openInnings: matchRow.open_innings,
+        openOver: matchRow.open_over,
+        ts: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
+      };
+      const text = buildTemplateCommentary(ballMsg);
+      const res = await pool.query(
+        `INSERT INTO commentaries (match_id, seq, text, source, fallback_reason)
+         VALUES ($1, $2, $3, 'template', 'startup_backfill')
+         ON CONFLICT (match_id, seq) DO NOTHING`,
+        [matchId, row.seq, text],
+      );
+      inserted += res.rowCount ?? 0;
+    }
+  }
+  return inserted;
 }
