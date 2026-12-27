@@ -54,7 +54,7 @@ try {
   // Ask tab
   await page.getByRole("tab", { name: "Ask" }).click();
   await page.getByRole("button", { name: "What is the current score?" }).click();
-  await page.waitForSelector("text=/overs \\(RR/i", { timeout: 15_000 });
+  await page.waitForSelector("text=/\\d+\\/\\d+.*overs.*(?:RR|run rate)/i", { timeout: 15_000 });
 
   // Predict tab
   await page.getByRole("tab", { name: "Predict" }).click();
