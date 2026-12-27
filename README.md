@@ -16,7 +16,7 @@ Built as a TypeScript monorepo (`pnpm`): **Next.js 16 + Tailwind 4** (`apps/web`
   - **`50/50` caught up · `0` gaps · `0` duplicates · `0` errors**
 - **Live HTTP/CORS/Contract Audit:** `15/15` passed (CORS preflight for Vercel domain, health, signup stripping `role`, login `401`/`200`/admin, predictions `201`/`409`, leaderboard `200`, chat `422` Hinglish & `429` 6th msg, Ask score & forecast refusal, simulate RBAC `401`/`403`/`200`).
 - **Live Mobile Playwright (`390×844`):** `ok: true`, `liveBadge: true`, `overflow: false`, `consoleErrors: []` (signup → logout → login → Ask → Predict).
-- **Note on live LLM key on Fly.io:** Local `.env` had literal `undefined` for `LLM_API_KEY`, so Fly.io is temporarily running with `LLM_PROVIDER=none` (serving grounded template commentary/Ask/moderation safely). Save your valid rotated key in `.env` and run `flyctl secrets set LLM_PROVIDER=gemini LLM_API_KEY=<key> -a krikbuzz-live-api-04` to switch live Gemini on instantly.
+- **Live Gemini AI on Fly.io:** Enabled (`LLM_PROVIDER=gemini`, `gemini-3.5-flash-lite`), verified live across a 5-min window: **`121` `llm` (`94.5%` of watched balls)**, `6` `rate_limited` templates, `4` `no_connected_clients` templates (client gate working in prod), `1` `missing_seq_in_batch` template, `0` timeouts, `0` hallucinations. Subtle Hinglish abuse returned **`422` (`source: "llm"`)**, Ask returned grounded **`source: "llm"`** stats, and `2/4` innings summaries were Gemini-polished (`source: "llm"`).
 
 ## Quick Start
 
