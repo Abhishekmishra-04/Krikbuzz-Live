@@ -38,9 +38,6 @@ export function getWsBaseUrl(): string {
   return EXPLICIT_WS_URL ?? getApiBaseUrl().replace(/^http/, "ws");
 }
 
-export const API_BASE_URL = EXPLICIT_API_URL ?? "http://localhost:4000";
-export const WS_BASE_URL = EXPLICIT_WS_URL ?? API_BASE_URL.replace(/^http/, "ws");
-
 export interface MatchSummary {
   id: string;
   title: string;

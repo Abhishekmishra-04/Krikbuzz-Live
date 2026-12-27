@@ -37,38 +37,38 @@ describe("Phase 7 grounding verifier unit tests", () => {
   it("rejects hallucinated numbers, uninvolved roster players, and invented player names", () => {
     expect(
       verifyGroundedText({
-        candidate: "Rohan Sharma smashes 4 off Yash Dayal, reaching 12/0 in 1.2 overs.",
+        candidate: "Aarav Deshmukh smashes 4 off Adithya Bhat, reaching 12/0 in 1.2 overs.",
         allowedNumbers: [4, 12, 0, "1.2"],
-        allowedNames: ["Rohan Sharma", "Yash Dayal"],
-        rosterNames: ["Rohan Sharma", "Surya Nair", "Yash Dayal"],
+        allowedNames: ["Aarav Deshmukh", "Adithya Bhat"],
+        rosterNames: ["Aarav Deshmukh", "Raghav Kulkarni", "Adithya Bhat"],
       }).ok,
     ).toBe(true);
 
     // Wrong number
     expect(
       verifyGroundedText({
-        candidate: "Rohan Sharma smashes 6 off Yash Dayal!",
+        candidate: "Aarav Deshmukh smashes 6 off Adithya Bhat!",
         allowedNumbers: [4, 12, 0, "1.2"],
-        allowedNames: ["Rohan Sharma", "Yash Dayal"],
+        allowedNames: ["Aarav Deshmukh", "Adithya Bhat"],
       }),
     ).toMatchObject({ ok: false, reason: "unexpected_number", unexpectedToken: "6" });
 
     // Uninvolved roster player
     expect(
       verifyGroundedText({
-        candidate: "Surya Nair applauds that crisp four from Rohan Sharma.",
+        candidate: "Raghav Kulkarni applauds that crisp four from Aarav Deshmukh.",
         allowedNumbers: [4],
-        allowedNames: ["Rohan Sharma", "Yash Dayal"],
-        rosterNames: ["Rohan Sharma", "Surya Nair", "Yash Dayal"],
+        allowedNames: ["Aarav Deshmukh", "Adithya Bhat"],
+        rosterNames: ["Aarav Deshmukh", "Raghav Kulkarni", "Adithya Bhat"],
       }),
     ).toMatchObject({ ok: false, reason: "unexpected_player" });
 
     // Invented external player name
     expect(
       verifyGroundedText({
-        candidate: "Shot reminds fans of Kohli driving off Yash Dayal for 4.",
+        candidate: "Shot reminds fans of Kohli driving off Adithya Bhat for 4.",
         allowedNumbers: [4],
-        allowedNames: ["Rohan Sharma", "Yash Dayal"],
+        allowedNames: ["Aarav Deshmukh", "Adithya Bhat"],
       }),
     ).toMatchObject({ ok: false, reason: "unexpected_entity", unexpectedToken: "Kohli" });
   });
@@ -247,7 +247,7 @@ describe.skipIf(!hasTestDb)("Phase 7 Neon commentary & Ask tests (hallucination 
   });
 
   it("answers whitelisted Ask queries accurately, refuses forecasts/history/injection, and blocks hallucinated rephrase", async () => {
-    // Add 2 more deliveries: a 6 by Rohan Sharma, then a wicket (bowled by Vyshak Kumar)
+    // Add 2 more deliveries: a 6 by Aarav Deshmukh, then a wicket (bowled by Adithya Bhat)
     await commitBall(pool, "demo", {
       cycle: 1,
       innings: 1,
