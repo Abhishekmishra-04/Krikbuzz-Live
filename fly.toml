@@ -2,7 +2,7 @@
 # Pinned to Singapore (sin) to stay co-located with Neon aws-ap-southeast-1.
 # Keeps at least 1 machine running continuously so WebSockets stay open and simulator never sleeps.
 
-app = "krikbuzz-live-api"
+app = "krikbuzz-live-api-04"
 primary_region = "sin"
 
 [build]

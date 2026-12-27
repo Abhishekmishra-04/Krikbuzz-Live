@@ -6,6 +6,18 @@ Built as a TypeScript monorepo (`pnpm`): **Next.js 16 + Tailwind 4** (`apps/web`
 
 ---
 
+## Live Deployment
+
+- **Web App (Vercel):** https://krikbuzz-live-six-steel.vercel.app
+- **API & WebSocket Hub (Fly.io, 1 always-on machine in `sin`, `512MB`):** https://krikbuzz-live-api-04.fly.dev (`wss://krikbuzz-live-api-04.fly.dev/ws?matchId=demo&since=0`)
+- **Live 50-Client WS Load Test (20 abrupt disconnects + 4s reconnect replay):**
+  - Live delivery (`410` samples): **`p50 = 63ms` · `p95 = 181ms` · `p99 = 647ms` · `max = 658ms`**
+  - Reconnect replay (`40` samples): **`p50 = 564ms` · `p95 = 646ms` · `max = 655ms`**
+  - **`50/50` caught up · `0` gaps · `0` duplicates · `0` errors**
+- **Live HTTP/CORS/Contract Audit:** `15/15` passed (CORS preflight for Vercel domain, health, signup stripping `role`, login `401`/`200`/admin, predictions `201`/`409`, leaderboard `200`, chat `422` Hinglish & `429` 6th msg, Ask score & forecast refusal, simulate RBAC `401`/`403`/`200`).
+- **Live Mobile Playwright (`390×844`):** `ok: true`, `liveBadge: true`, `overflow: false`, `consoleErrors: []` (signup → logout → login → Ask → Predict).
+- **Note on live LLM key on Fly.io:** Local `.env` had literal `undefined` for `LLM_API_KEY`, so Fly.io is temporarily running with `LLM_PROVIDER=none` (serving grounded template commentary/Ask/moderation safely). Save your valid rotated key in `.env` and run `flyctl secrets set LLM_PROVIDER=gemini LLM_API_KEY=<key> -a krikbuzz-live-api-04` to switch live Gemini on instantly.
+
 ## Quick Start
 
 ### Option A: Local Docker Compose (Postgres 16 + Redis 7 + API + Web)

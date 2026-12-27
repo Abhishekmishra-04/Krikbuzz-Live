@@ -2,6 +2,7 @@ import { WebSocket } from "ws";
 
 interface Args {
   wsUrl: string;
+  httpUrl: string;
   matchId: string;
   clients: number;
   durationSec: number;
@@ -14,11 +15,14 @@ function parseArgs(): Args {
     const idx = args.indexOf(flag);
     return idx !== -1 && args[idx + 1] ? args[idx + 1]! : fallback;
   };
+  const wsUrl = get("--url", "ws://localhost:4000").replace(/\/$/, "");
+  const httpUrl = get("--http", wsUrl.replace(/^wss:/, "https:").replace(/^ws:/, "http:")).replace(/\/$/, "");
   return {
-    wsUrl: get("--url", "ws://localhost:4000"),
+    wsUrl,
+    httpUrl,
     matchId: get("--matchId", "demo"),
     clients: Number(get("--clients", "50")),
-    durationSec: Number(get("--duration", "16")),
+    durationSec: Number(get("--duration", "18")),
     disconnectCount: Number(get("--disconnect", "20")),
   };
 }
@@ -30,11 +34,22 @@ function percentile(sorted: number[], p: number): number {
 }
 
 async function runLoadTest(cfg: Args) {
+  // Fetch current lastSeq so we cleanly separate initial replay from true LIVE delivery latency
+  let baselineSeq = 0;
+  try {
+    const mRes = await fetch(`${cfg.httpUrl}/api/matches`);
+    const mJson = (await mRes.json()) as { matches?: { id: string; lastSeq: number }[] };
+    baselineSeq = mJson.matches?.find((m) => m.id === cfg.matchId)?.lastSeq ?? 0;
+  } catch {
+    baselineSeq = 0;
+  }
+
   console.log(
-    `Starting ${cfg.clients}-client WS load test against ${cfg.wsUrl} (matchId=${cfg.matchId}, duration=${cfg.durationSec}s, churn=${cfg.disconnectCount} reconnects)`,
+    `Starting ${cfg.clients}-client WS load test against ${cfg.wsUrl} (matchId=${cfg.matchId}, baselineSeq=${baselineSeq}, duration=${cfg.durationSec}s, churn=${cfg.disconnectCount} reconnects)`,
   );
 
-  const latenciesMs: number[] = [];
+  const liveLatenciesMs: number[] = [];
+  const replayCatchupMs: number[] = [];
   let gapsDetected = 0;
   let duplicatesDetected = 0;
   let errors = 0;
@@ -44,13 +59,16 @@ async function runLoadTest(cfg: Args) {
     ws: WebSocket | null;
     lastSeq: number;
     seen: Set<number>;
-    reconnected: boolean;
+    reconnectedAt: number | null;
   }
 
   const trackers: ClientTracker[] = [];
 
-  const openClient = (t: ClientTracker) => {
-    const url = `${cfg.wsUrl.replace(/\/$/, "")}/ws?matchId=${encodeURIComponent(cfg.matchId)}&since=${t.lastSeq}`;
+  const openClient = (t: ClientTracker, isReconnect: boolean) => {
+    if (isReconnect) {
+      t.reconnectedAt = Date.now();
+    }
+    const url = `${cfg.wsUrl}/ws?matchId=${encodeURIComponent(cfg.matchId)}&since=${t.lastSeq}`;
     const ws = new WebSocket(url);
     t.ws = ws;
 
@@ -63,16 +81,26 @@ async function runLoadTest(cfg: Args) {
           duplicatesDetected += 1;
           return;
         }
-        if (t.lastSeq > 0 && msg.seq > t.lastSeq + 1) {
+        if (t.lastSeq > baselineSeq && msg.seq > t.lastSeq + 1) {
           gapsDetected += 1;
         }
         t.seen.add(msg.seq);
         if (msg.seq > t.lastSeq) t.lastSeq = msg.seq;
 
-        if (msg.ts) {
+        if (t.reconnectedAt !== null && msg.ts) {
+          const age = Date.now() - Date.parse(msg.ts);
+          if (age > 1500) {
+            replayCatchupMs.push(Math.max(0, Date.now() - t.reconnectedAt));
+            return;
+          }
+          t.reconnectedAt = null;
+        }
+
+        // Measure only true LIVE balls emitted after test start
+        if (msg.seq > baselineSeq && msg.ts) {
           const latency = Date.now() - Date.parse(msg.ts);
           if (Number.isFinite(latency) && latency >= 0 && latency < 60_000) {
-            latenciesMs.push(latency);
+            liveLatenciesMs.push(latency);
           }
         }
       } catch {
@@ -85,14 +113,18 @@ async function runLoadTest(cfg: Args) {
     });
   };
 
-  // Start all clients staggered slightly to avoid artificial SYN burst inside the harness
   for (let i = 0; i < cfg.clients; i++) {
-    const t: ClientTracker = { id: i, ws: null, lastSeq: 0, seen: new Set(), reconnected: false };
+    const t: ClientTracker = {
+      id: i,
+      ws: null,
+      lastSeq: baselineSeq, // start near live edge so live latency starts cleanly
+      seen: new Set(),
+      reconnectedAt: null,
+    };
     trackers.push(t);
-    openClient(t);
+    openClient(t, false);
   }
 
-  // Wait ~40% through duration, then abruptly disconnect `disconnectCount` clients
   const churnDelayMs = Math.floor(cfg.durationSec * 400);
   await new Promise((r) => setTimeout(r, churnDelayMs));
 
@@ -100,19 +132,18 @@ async function runLoadTest(cfg: Args) {
   for (const t of churnTargets) {
     t.ws?.terminate();
   }
-  console.log(`Disconnected ${churnTargets.length} clients for 3s to test reconnect replay...`);
-  await new Promise((r) => setTimeout(r, 3_000));
+  console.log(`Disconnected ${churnTargets.length} clients for 4s to test reconnect replay...`);
+  await new Promise((r) => setTimeout(r, 4_000));
 
   for (const t of churnTargets) {
-    t.reconnected = true;
-    openClient(t);
+    openClient(t, true);
   }
 
-  const remainingMs = Math.max(2_000, cfg.durationSec * 1_000 - churnDelayMs - 3_000);
+  const remainingMs = Math.max(3_000, cfg.durationSec * 1_000 - churnDelayMs - 4_000);
   await new Promise((r) => setTimeout(r, remainingMs));
 
-  // Summarize results
-  const sorted = latenciesMs.slice().sort((a, b) => a - b);
+  const liveSorted = liveLatenciesMs.slice().sort((a, b) => a - b);
+  const replaySorted = replayCatchupMs.slice().sort((a, b) => a - b);
   const maxSeenSeq = Math.max(0, ...trackers.map((t) => t.lastSeq));
   const caughtUp = trackers.filter((t) => t.lastSeq === maxSeenSeq).length;
 
@@ -123,12 +154,17 @@ async function runLoadTest(cfg: Args) {
   const report = {
     clients: cfg.clients,
     reconnectedClients: churnTargets.length,
-    samples: sorted.length,
-    p50Ms: percentile(sorted, 50),
-    p95Ms: percentile(sorted, 95),
-    p99Ms: percentile(sorted, 99),
-    maxMs: sorted.length > 0 ? sorted[sorted.length - 1]! : 0,
+    baselineSeq,
     maxSeenSeq,
+    liveSamples: liveSorted.length,
+    liveP50Ms: percentile(liveSorted, 50),
+    liveP95Ms: percentile(liveSorted, 95),
+    liveP99Ms: percentile(liveSorted, 99),
+    liveMaxMs: liveSorted[liveSorted.length - 1] ?? 0,
+    replaySamples: replaySorted.length,
+    replayP50Ms: percentile(replaySorted, 50),
+    replayP95Ms: percentile(replaySorted, 95),
+    replayMaxMs: replaySorted[replaySorted.length - 1] ?? 0,
     clientsCaughtUpToMaxSeq: caughtUp,
     gapsDetected,
     duplicatesDetected,
