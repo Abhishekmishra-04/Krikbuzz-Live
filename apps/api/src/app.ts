@@ -147,6 +147,18 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     return true;
   }
 
+  // ── Service Info ────────────────────────────────────────────────────────────
+  app.get("/", async () => {
+    return {
+      service: "krikbuzz-live-api",
+      status: "ok",
+      health: "/api/health",
+      matches: "/api/matches",
+      websocket: "/ws?matchId=demo&since=0",
+      webUrl: "https://krikbuzz-live-six-steel.vercel.app",
+    };
+  });
+
   // ── Health ──────────────────────────────────────────────────────────────────
   app.get("/api/health", async () => {
     return { status: "ok" };

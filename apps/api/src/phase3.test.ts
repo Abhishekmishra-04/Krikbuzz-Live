@@ -143,6 +143,22 @@ describe.skipIf(!hasTestDb)("Phase 3 Neon Postgres contract & concurrency tests"
     await pool?.end();
   });
 
+  it("GET / returns 200 service metadata without secrets and unknown routes still return 404", async () => {
+    const res = await app.inject({ method: "GET", url: "/" });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({
+      service: "krikbuzz-live-api",
+      status: "ok",
+      health: "/api/health",
+      matches: "/api/matches",
+      websocket: "/ws?matchId=demo&since=0",
+      webUrl: "https://krikbuzz-live-six-steel.vercel.app",
+    });
+
+    const missing = await app.inject({ method: "GET", url: "/does-not-exist" });
+    expect(missing.statusCode).toBe(404);
+  });
+
   it("GET /api/health returns exact { status: 'ok' }", async () => {
     const res = await app.inject({ method: "GET", url: "/api/health" });
     expect(res.statusCode).toBe(200);
