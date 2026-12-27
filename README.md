@@ -9,14 +9,17 @@ Built as a TypeScript monorepo (`pnpm`): **Next.js 16 + Tailwind 4** (`apps/web`
 ## Live Deployment
 
 - **Web App (Vercel):** https://krikbuzz-live-six-steel.vercel.app
-- **API & WebSocket Hub (Fly.io, 1 always-on machine in `sin`, `512MB`):** https://krikbuzz-live-api-04.fly.dev (`wss://krikbuzz-live-api-04.fly.dev/ws?matchId=demo&since=0`)
+- **API & WebSocket Hub (Fly.io, 1 machine in `sin`, `512MB`, `auto_stop_machines = false`, `min_machines_running = 1`):** https://krikbuzz-live-api-04.fly.dev (`wss://krikbuzz-live-api-04.fly.dev/ws?matchId=demo&since=0`)
+  - `GET /` → `200` service metadata (`service`, `status`, `health`, `matches`, `websocket`, `webUrl`; no secrets/env/admin details)
+  - `GET /api/health` → `200 {"status":"ok"}`
+  - **Trial-plan caveat:** Fly.io logs still emit `Trial machine stopping. To run for longer than 5m0s, add a credit card by visiting https://fly.io/trial.` every ~5 minutes (`302–306s`), after which Fly proxy auto-wakes the machine (~5s) and the simulator resumes cleanly from `lastSeq`.
 - **Live 50-Client WS Load Test (20 abrupt disconnects + 4s reconnect replay):**
-  - Live delivery (`410` samples): **`p50 = 63ms` · `p95 = 181ms` · `p99 = 647ms` · `max = 658ms`**
-  - Reconnect replay (`40` samples): **`p50 = 564ms` · `p95 = 646ms` · `max = 655ms`**
+  - Live delivery (`186` samples): **`p50 = 93ms` · `p95 = 887ms` · `p99 = 911ms` · `max = 931ms`**
+  - Reconnect replay (`20` samples): **`p50 = 467ms` · `p95 = 514ms` · `max = 515ms`**
   - **`50/50` caught up · `0` gaps · `0` duplicates · `0` errors**
 - **Live HTTP/CORS/Contract Audit:** `15/15` passed (CORS preflight for Vercel domain, health, signup stripping `role`, login `401`/`200`/admin, predictions `201`/`409`, leaderboard `200`, chat `422` Hinglish & `429` 6th msg, Ask score & forecast refusal, simulate RBAC `401`/`403`/`200`).
-- **Live Mobile Playwright (`390×844`):** `ok: true`, `liveBadge: true`, `overflow: false`, `consoleErrors: []` (signup → logout → login → Ask → Predict).
-- **Live Gemini AI on Fly.io:** Enabled (`LLM_PROVIDER=gemini`, `gemini-3.5-flash-lite`), verified live across a 5-min window: **`121` `llm` (`94.5%` of watched balls)**, `6` `rate_limited` templates, `4` `no_connected_clients` templates (client gate working in prod), `1` `missing_seq_in_batch` template, `0` timeouts, `0` hallucinations. Subtle Hinglish abuse returned **`422` (`source: "llm"`)**, Ask returned grounded **`source: "llm"`** stats, and `2/4` innings summaries were Gemini-polished (`source: "llm"`).
+- **Live Mobile Playwright (`390×844`):** `{"ok":true,"liveBadge":true,"overflow":false,"consoleErrors":[]}` (signup → logout → login → Ask → Predict).
+- **Live Gemini AI on Fly.io (`scripts/live-5min-verify.mjs 300`):** Enabled (`LLM_PROVIDER=gemini`, `gemini-3.5-flash-lite`), `153` balls in window (`149` stored rows before final in-flight batch): **`132` `llm` (`88.6%`)**, `16` `rate_limited` templates (`10.7%`), `1` `no_connected_clients` template (`0.7%`, after Fly's 5-min trial restart dropped the raw WS), `0` timeouts, `0` hallucinations. Subtle Hinglish abuse (`"tu bilkul kachra insaan hai nikal ja yaha se"`) returned **`422 {"error":"Message rejected by moderation for abusive content","source":"llm"}`** when Gemini replied within `1.5s` (and logged `{"event":"moderation_fallback","provider":"gemini","reason":"timeout"}` returning `201` on an earlier `1.5s` timeout). Ask returned grounded **`source: "llm"`** stats + forecast refusal; `2/4` recent innings summaries were Gemini-polished (`source: "llm"`), `2/4` grounded templates.
 
 ## Quick Start
 
@@ -96,6 +99,7 @@ See full Mermaid ER, system context, WS replay, and lock sequence diagrams in [d
 
 ## REST & WebSocket Contract
 
+- `GET /` → `200` `{ service, status: "ok", health: "/api/health", matches: "/api/matches", websocket: "/ws?matchId=demo&since=0", webUrl }` (no secrets/env/admin details; unknown routes still return `404`)
 - `GET /api/health` → `{ "status": "ok" }`
 - `POST /api/auth/signup` `{ email, password, name }` → `201 { token, user }` (unknown fields like `role` stripped; always `fan`; Argon2id)
 - `POST /api/auth/login` `{ email, password }` → `200 { token, user }` (Bearer JWT with `exp`)
@@ -140,9 +144,9 @@ See full Mermaid ER, system context, WS replay, and lock sequence diagrams in [d
 ### Executed & Passed
 - **Migrations (`apps/api/src/db/migrate.ts`):** Run twice on Neon `test` branch (`--target=test`) and once on main `DATABASE_URL_DIRECT` — exited `0` (idempotent).
 - **`@krikbuzz/shared` (`src/scoring.test.ts`):** `13 passed (13)` — extras, strike rotation (ICC 2022), maidens, all out + voided overs, chase, innings/cycle rollover on wide/no-ball delivery 1, purity, Zod schemas.
-- **`@krikbuzz/api` Phase 3 (`src/phase3.test.ts`, Neon `test`):** `11 passed (11), 0 skipped` — DB URL safety guards, direct URL guard, Argon2id, auth/RBAC, concurrent signup race (`1×201, 7×409`), duplicate prediction race (`1×201, 7×409`), prediction vs wide delivery-1 race, direct `LeaderLock` drop failover, leader heartbeat timeout failover.
+- **`@krikbuzz/api` Phase 3 (`src/phase3.test.ts`, Neon `test`):** `12 passed (12), 0 skipped` — `GET /` metadata + `404`, DB URL safety guards, direct URL guard, Argon2id, auth/RBAC, concurrent signup race (`1×201, 7×409`), duplicate prediction race (`1×201, 7×409`), prediction vs wide delivery-1 race, direct `LeaderLock` drop failover, leader heartbeat timeout failover.
 - **`@krikbuzz/api` Phase 4 (`src/phase4.test.ts`, Neon `test`):** `5 passed (5)` — generator rollover, close code `1008`, 215-ball multi-batch WS replay incl. commentary, live-during-replay dedupe, 10-client fan-out `<1s`, restart resume.
-- **`@krikbuzz/api` Phase 5 (`src/phase5.test.ts`, Neon `test`):** `2 passed (2)` — 10/3/0 scoring incl. extras, idempotency, innings & cycle rollover, cross-cycle accumulation, voided overs on all-out.
+- **`@krikbuzz/api` Phase 5 (`src/phase5.test.ts`, Neon `test`):** `3 passed (3)` — 10/3/0 scoring incl. extras, idempotency, innings & cycle rollover, cross-cycle accumulation, voided overs on all-out, deterministic leaderboard tie-breakers.
 - **`@krikbuzz/api` Phase 6 (`src/phase6.test.ts`, Neon `test`):** `4 passed (4)` — EN/Devanagari HI/Hinglish/obfuscated `422`, Scunthorpe-safe, LLM timeout fallback + log, 5/10s `429`, WS broadcast.
 - **`@krikbuzz/api` Phase 7 (`src/phase7.test.ts`, Neon `test`):** `3 passed (3)` — grounding verifier, commentary hallucination/timeout fallback, Ask whitelisted queries + prompt-injection/forecast/history refusals + rephrase hallucination guard.
 - **`@krikbuzz/web` (`next build` + `tsc --noEmit`):** Exited `0` (Next.js 16.5.3 Turbopack, zero font network dependency).
@@ -152,45 +156,42 @@ See full Mermaid ER, system context, WS replay, and lock sequence diagrams in [d
   - **0 gaps, 0 duplicates, 0 errors, 50/50 caught up**
 - **Phase 10 (`src/phase10.test.ts`):** `1 passed | 1 skipped (2)` — grounded innings summary (3 highlights, idempotent) + two-hub fan-out passed on Neon `test`; real `RedisEventBus` test cleanly **skipped** (`REDIS_URL` unset).
 - **Batched every-ball commentary & grounding (`src/phase7.test.ts`):** `3 passed (3)` — batches 5 balls/request by default (`COMMENTARY_BATCH_SIZE=5`), validates each ball independently (removed hardcoded `1/2/4/6` allowances), and falls back to template **only on failure**.
-- **Full monorepo run (`corepack pnpm -r test` + Playwright):**
+- **Full monorepo run (`shared` + `api` + Playwright E2E):**
   - `@krikbuzz/shared`: `13 passed, 0 failed, 0 skipped`
-  - `@krikbuzz/api`: `28 passed, 0 failed, 1 skipped` (`7/7` files; `liveP50Ms=2, liveP95Ms=12, liveMaxMs=13, replayP50Ms=236, replayP95Ms=325, replayMaxMs=328, gaps=0, duplicates=0, errors=0, caughtUp=50`)
-  - `@krikbuzz/web` mobile Playwright (`390×844`): `1 passed, 0 failed, 0 skipped` (zero overflow, zero console errors, keyboard tabs, auth modal, predict lock, Ask score & forecast refusal, offline banner)
-  - **Combined: `42 passed, 0 failed, 1 skipped`**
+  - `@krikbuzz/api`: `29 passed, 0 failed, 1 skipped` (`7/7` files; `phase3.test.ts` `12/12` incl. `GET /` & `404`; `phase9-loadtest.test.ts` `liveP50Ms=3, liveP95Ms=22, liveMaxMs=23, replayP50Ms=287, replayP95Ms=380, replayMaxMs=380, gaps=0, duplicates=0, errors=0, caughtUp=50`)
+  - `@krikbuzz/web` mobile Playwright (`scripts/run-e2e.mjs`, `390×844`): `2 passed, 0 failed, 0 skipped` (auth on `localhost` + `127.0.0.1`, full mobile flow incl. offline PWA reload, reconnect, and a11y)
+  - **Combined: `44 passed, 0 failed, 1 skipped`**
 
 ### LLM Quota Math (1 ball / 2s, 24/7 = 43,200 balls/day)
 
-| Mode | RPM | RPD | Est. Tokens/Day | Fits Groq Free (`10 RPM, 100 RPD, 200k TPD`)? | Fits Gemini Flash-Lite Free (`~15 RPM, ~500 RPD`)? |
+| Mode | RPM | RPD | Est. Tokens/Day | Fits Groq Free (`10 RPM, 100 RPD, 200k TPD`)? | Fits Gemini Flash-Lite Free (`~15 RPM, ~500 RPD` typical; dynamic per project)? |
 | --- | --- | --- | --- | --- | --- |
 | Unbatched (1 ball/call) | 30 | 43,200 | ~9.5M | **No** (432× over RPD) | **No** (86× over RPD) |
-| Batched (5 balls/call, ~10s) | 6 | 8,640 | ~3.0M | **No** (86× over RPD) | **No** (17× over RPD) |
-| Batched (10 balls/call, ~20s) | 3 | 4,320 | ~2.3M | **No** (43× over RPD) | **No** (8.6× over RPD) |
-| Paid Tier 1 Gemini Flash-Lite (batch=10) | 3 | 4,320 | ~1.8M in + ~0.5M out | — | **Yes** (low cost per day; verify live pricing in AI Studio) |
+| Batched (5 balls/call, ~10s) | 6 | 8,640 | ~3.0M | **No** (86× over RPD) | **No** (17× over RPD; **~83 min/day** of active watching at 500 RPD) |
+| Batched (10 balls/call, ~20s) | 3 | 4,320 | ~2.3M | **No** (43× over RPD) | **No** (8.6× over RPD; **~167 min/day** of active watching at 500 RPD) |
+| Paid Tier 1 Gemini Flash-Lite (batch=10) | 3 | 4,320 | ~1.8M in + ~0.5M out | — | **Yes** (low cost per day; verify live quotas at `aistudio.google.com/rate-limit`) |
+
+*Google no longer publishes fixed static free-tier numbers; limits are enforced per project (resetting at midnight PT) and viewable at `https://aistudio.google.com/rate-limit`. With `COMMENTARY_BATCH_SIZE=5` (6 RPM while watched, **0 RPM** when no WS clients are connected), a ~500 RPD free quota lasts ~**83 minutes (~1.4 hrs, ~2,500 watched balls)/day**, after which commentary degrades cleanly to grounded templates.*
 
 ### Requirements Matrix (Exact M1–M7 Numbering)
 
 | ID | Requirement | Status | Evidence |
 | --- | --- | --- | --- |
-| **M1** | **Auth** — `fan`/`admin`, argon2id, expiring Bearer tokens, signup never accepts `role`, admin seeded from env | **PASS** | `phase3.test.ts` (11/11), `audit-contract.mjs` (`400`/`401`/`403`/`200`/role stripped), Playwright auth on `localhost` & `127.0.0.1` |
-| **M2** | **Live feed** — store before publish, monotonic `(match_id, seq)`, scoring engine (extras, strike rotation, 10 wickets, run rate), 2s simulator, direct advisory lock + heartbeat + auto-reacquire, loop-safe `cycle` | **PASS** | `scoring.test.ts` (13/13), `phase3.test.ts` (in-TX `seq`, drop + heartbeat failover), `phase4.test.ts` (5/5), 5-min run (`146/146` balls across 2 cycles) |
-| **M3** | **Realtime** — WS hub (buffer → batched replay incl. commentary → dedupe → live), serialize once, zero DB query/client, heartbeats, slow-consumer drop, backoff + jitter + REST backfill | **PASS** | `phase4.test.ts` (215-ball replay + live-during-replay), `phase9-loadtest.test.ts` (50 clients + 20 reconnects: `live p50=2ms / p95=12ms / max=13ms`, 0 gaps/dupes) |
+| **M1** | **Auth** — `fan`/`admin`, argon2id, expiring Bearer tokens, signup never accepts `role`, admin seeded from env | **PASS** | `phase3.test.ts` (12/12), live signup/login check, Playwright auth on `localhost` & `127.0.0.1` |
+| **M2** | **Live feed** — store before publish, monotonic `(match_id, seq)`, scoring engine (extras, strike rotation, 10 wickets, run rate), 2s simulator, direct advisory lock + heartbeat + auto-reacquire, loop-safe `cycle` | **PASS** | `scoring.test.ts` (13/13), `phase3.test.ts` (in-TX `seq`, drop + heartbeat failover), `phase4.test.ts` (5/5), no-client sim advancing on Fly (`1489 → 1492` in 6s) |
+| **M3** | **Realtime** — WS hub (buffer → batched replay incl. commentary → dedupe → live), serialize once, zero DB query/client, heartbeats, slow-consumer drop, backoff + jitter + REST backfill | **PASS** | `phase4.test.ts` (215-ball replay), live 50-client test (`live p50=93ms / p95=887ms / max=931ms`, `replay p95=514ms`, 0 gaps/dupes/errors, 50/50 caught up) |
 | **M4** | **Predictions** — 1-based overs, lock on first ball (even wide/no-ball) with no race, 1/fan/over DB constraint, idempotent 10/3/0 incl. extras, voided overs, cross-cycle leaderboard | **PASS** | `phase3.test.ts` (dup + wide-1 races), `phase5.test.ts` (3/3 incl. voided overs, rollover, tie-breaker) |
-| **M5** | **Chat** — 5 msgs / 10s (`429`), AI moderation (`422`) incl. Hindi/Hinglish, local blocklist first + LLM short timeout + fallback log | **PASS** | `phase6.test.ts` (4/4), `audit-contract.mjs` (`422`/`429`), live Gemini Hinglish test, Playwright `422` UI test |
-| **M6** | **AI** — every-ball batched async commentary (calls LLM **only while clients are connected**, template fallback on failure), Ask whitelisted DB queries + verifier + refusals | **PASS** | `phase7.test.ts`, live 5-min Gemini run (`135/145` LLM = `93.1%`, `10` rate-limited templates, `0` hallucinations) |
-| **M7** | **Product quality** — mobile-first accessible UI (sticky scoreboard, Feed, Predict, Board, Chat, Ask, states, keyboard nav, `aria-live="polite"`), README & walkthrough answers | **PASS** | Playwright `390×844` (`2/2`, zero overflow, auto-online reconnect), `next build` exited `0`, [README.md](README.md) |
+| **M5** | **Chat** — 5 msgs / 10s (`429`), AI moderation (`422`) incl. Hindi/Hinglish, local blocklist first + LLM short timeout + fallback log | **PASS** | `phase6.test.ts` (4/4), live Gemini `422` (`source: "llm"`), timeout fallback logged (`moderation_fallback`) |
+| **M6** | **AI** — every-ball batched async commentary (calls LLM **only while clients are connected**, template fallback on failure), Ask whitelisted DB queries + verifier + refusals | **PASS** | `phase7.test.ts` (3/3), live 5-min Fly + Gemini run (`132` `llm` / `16` `rate_limited` / `1` `no_connected_clients`, `0` hallucinations) |
+| **M7** | **Product quality** — mobile-first accessible UI (sticky scoreboard, Feed, Predict, Board, Chat, Ask, states, keyboard nav, `aria-live="polite"`), README & walkthrough answers | **PASS** | Local Playwright (`2/2`) + live Vercel Playwright (`ok: true`, zero overflow/console errors), [README.md](README.md) |
 | **G1** | **Two instances with Redis pub/sub** | **UNTESTED** | `RedisEventBus` + Compose `api-2` built; `phase10.test.ts` Redis test **skipped** (`REDIS_URL` unset) |
-| **G2** | **Innings summary with 3 highlights** | **PASS** | `phase10.test.ts` + live 5-min run: `4/4` summaries saved & broadcast (`2` real Gemini `llm`, `2` grounded `template`) |
+| **G2** | **Innings summary with 3 highlights** | **PASS** | `phase10.test.ts` + live 5-min Fly run: `4` recent summaries (`2` `llm`, `2` `template`) |
 | **Bonus 1** | **Offline PWA (last saved scorecard)** | **PASS** | Playwright offline `page.reload()` renders `10/1` + saved timestamp banner + auto-reconnects when back online |
 | **Bonus 2** | **Voice Ask** (Web Speech API) | **UNTESTED** (UI wired) | Disabled/tooltip fallback when browser lacks `SpeechRecognition`; live mic untested in headless Chromium |
 | **Bonus 3** | **In-tab wicket notifications** | **Not background push** (UI wired) | Uses `new Notification(...)` while the tab is **open** and permission is granted — does **not** use `PushManager`/VAPID/SW push, so it does **not** fire with the app closed. |
 
-- **5-minute live simulator + Gemini run (`scripts/run-5min-sim-check.mjs 300`, Neon `test`):**
-  - `146` balls committed across 2 full match cycles / 4 innings; `146/146` received over WebSocket (0 drops, 0 leadership losses)
-  - Commentary: **`135` `llm` (`93.1%`)**, **`10` `template` (`6.9%`, reason: `rate_limited`)**, `0` timeouts, `0` hallucinations (`1` final partial ball still queued at shutdown)
-  - Innings summaries: **`4/4` saved & broadcast** (`2` `llm` grounded by Gemini, `2` `template`)
-  - Bugs caught and fixed from the initial run: `MatchSimulator` now auto-reacquires leadership with backoff on transient socket/heartbeat drops (default `heartbeatTimeoutMs = 5000`); `CommentaryQueue` default timeout raised to `8000ms` (never delays the ball feed); `llm-client.ts` retries once on transient HTTP `503`.
-
-### Untested / Pending External Sign-In
-- **Live cloud deployment & live-link load test:** `Dockerfile.api`, `Dockerfile.web`, `fly.toml` (Singapore `sin`, always-on), and `scripts/loadtest.ts` are ready. Waiting on Fly.io & Vercel sign-in.
-- **Real Redis two-instance test:** `RedisEventBus` is implemented behind `EventBus`, and Docker Compose defines `api` + `api-2` with `redis:7-alpine`, but `docker` and `REDIS_URL` are not configured locally yet — test cleanly reports **skipped**.
+### Untested / Operational Limits
+- **Fly.io 5-minute trial stop (active):** Even with `auto_stop_machines = false` and `min_machines_running = 1`, Fly.io logs still show `Trial machine stopping. To run for longer than 5m0s, add a credit card by visiting https://fly.io/trial.` every ~5 minutes. Adding billing is required for uninterrupted >5-minute runs; today the proxy auto-wakes it (~5s) and the simulator resumes from `lastSeq`.
+- **Real Redis two-instance test:** `RedisEventBus` is implemented behind `EventBus`, and Docker Compose defines `api` + `api-2` with `redis:7-alpine`, but `docker` and `REDIS_URL` are not configured locally — test cleanly reports **skipped**.
+- **Moderation timeout trade-off:** Live Gemini occasionally takes >`1.5s`; when that happens, subtle Hinglish abuse not in the local blocklist logs `moderation_fallback` (`reason: "timeout"`) and passes through (`201`) so chat never stalls.
 - **Wicket background Web Push:** Current implementation uses in-tab `Notification` API only (does not fire when tab/app is closed). True closed-app push would require VAPID keys + `push_subscriptions` DB table + service-worker `push` handler.
