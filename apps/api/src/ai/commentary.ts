@@ -265,6 +265,8 @@ export interface CommentaryQueueOptions {
   batchWaitMs?: number;
   maxPending?: number;
   timeoutMs?: number;
+  /** Optional predicate: skip LLM calls and store template when no viewers are connected. */
+  hasConnectedClients?: () => boolean;
   onLog?: (data: Record<string, unknown>) => void;
 }
 
@@ -317,7 +319,8 @@ export class CommentaryQueue {
     }
     this.queue.push(ball);
 
-    if (!this.opts.llm.enabled || this.queue.length >= this.batchSize) {
+    const clientsConnected = this.opts.hasConnectedClients ? this.opts.hasConnectedClients() : true;
+    if (!this.opts.llm.enabled || !clientsConnected || this.queue.length >= this.batchSize) {
       this.clearFlushTimer();
       if (!this.processing) {
         void this.drain();
@@ -341,6 +344,23 @@ export class CommentaryQueue {
     try {
       while (this.queue.length > 0 && !this.closed) {
         const batch = this.queue.splice(0, this.batchSize);
+        const clientsConnected = this.opts.hasConnectedClients
+          ? this.opts.hasConnectedClients()
+          : true;
+
+        // Save LLM quota: when zero clients are watching, emit templates without calling the LLM
+        if (!clientsConnected) {
+          for (const ball of batch) {
+            await this.persistAndPublish(
+              ball,
+              buildTemplateCommentary(ball),
+              "template",
+              "no_connected_clients",
+            );
+          }
+          continue;
+        }
+
         const results = await generateBatchedGroundedCommentary(batch, this.opts.llm, {
           timeoutMs: this.timeoutMs,
         });

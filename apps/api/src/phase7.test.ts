@@ -182,6 +182,35 @@ describe.skipIf(!hasTestDb)("Phase 7 Neon commentary & Ask tests (hallucination 
     expect(batchRes[1]!.source).toBe("template");
     expect(batchRes[1]!.fallbackReason).toMatch(/hallucination_rejected/);
 
+    // Connected-client gate: when zero viewers are connected, LLM is NEVER called!
+    let llmCallsWhenEmpty = 0;
+    const countingLlm: LlmClient = {
+      enabled: true,
+      provider: "gemini",
+      async generate() {
+        llmCallsWhenEmpty += 1;
+        return { ok: true, text: '{"lines":[]}' };
+      },
+    };
+    const gatedQueue = new CommentaryQueue({
+      pool,
+      eventBus: bus,
+      llm: countingLlm,
+      hasConnectedClients: () => false,
+    });
+    try {
+      gatedQueue.enqueue(b1.ballEvent);
+      await gatedQueue.flushForTest(5_000);
+      expect(llmCallsWhenEmpty).toBe(0);
+    } finally {
+      gatedQueue.close();
+    }
+
+    // Clean commentary row from gated test before checking timeout fallback row
+    await pool.query("DELETE FROM commentaries WHERE match_id = 'demo' AND seq = $1", [
+      b1.ballEvent.seq,
+    ]);
+
     // Timeout LLM -> falls back cleanly to template without delaying feed
     const slowLlm: LlmClient = {
       enabled: true,

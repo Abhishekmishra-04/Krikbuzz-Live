@@ -39,10 +39,12 @@ async function main() {
     geminiModel: cfg.GEMINI_MODEL,
     groqModel: cfg.GROQ_MODEL,
   });
+  let wsHub: WsHub | null = null;
   const commentaryQueue = new CommentaryQueue({
     pool,
     eventBus,
     llm: llmClient,
+    hasConnectedClients: () => (wsHub?.getConnectedCount("demo") ?? 0) > 0,
     onLog: (data) => console.warn(JSON.stringify(data)),
   });
 
@@ -86,7 +88,7 @@ async function main() {
     },
   });
 
-  const wsHub = new WsHub({ pool, eventBus });
+  wsHub = new WsHub({ pool, eventBus });
   wsHub.attach(app.server);
 
   if (cfg.SIMULATOR_ENABLED) {
@@ -96,7 +98,7 @@ async function main() {
   const close = async () => {
     commentaryQueue.close();
     await simulator.stop();
-    await wsHub.close();
+    await wsHub?.close();
     await app.close();
     await eventBus.close();
     await pool.end();
